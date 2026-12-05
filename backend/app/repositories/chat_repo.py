@@ -441,7 +441,7 @@ class ChatRepository:
 
     async def mark_delivered(
         self, match_id: uuid.UUID, recipient_id: uuid.UUID, message_ids: list[uuid.UUID]
-    ) -> list[uuid.UUID]:
+    ) -> list[tuple[uuid.UUID, datetime]]:
         """Record that the recipient's device holds these lines; answer the ids it moved.
 
         The WHERE clauses are the authorisation that remains after the service checked membership: the
@@ -471,26 +471,26 @@ class ChatRepository:
                     Message.delivered_at.is_(None),
                 )
                 .values(delivered_at=delivered_at)
-                .returning(Message.id)
+                .returning(Message.id, Message.created_at)
             )
-        ).scalars().all()
+        ).all()
         if not changed:
             return []
         await self.session.execute(
             update(MessageDelivery)
             .where(
-                MessageDelivery.message_id.in_(changed),
+                MessageDelivery.message_id.in_([row.id for row in changed]),
                 MessageDelivery.recipient_id == recipient_id,
                 MessageDelivery.status == DELIVERY_PENDING,
             )
             .values(status=DELIVERY_DELIVERED, delivered_at=delivered_at)
         )
-        return list(changed)
+        return [(row.id, row.created_at) for row in changed]
 
     async def mark_read(
         self, match_id: uuid.UUID, reader_id: uuid.UUID, *, up_to_seq: int | None = None
-    ) -> int:
-        """Mark every message of the match the reader did not send as read. Returns the count.
+    ) -> list[uuid.UUID]:
+        """Mark every message of the match the reader did not send as read. Returns the ids written.
 
         ``up_to_seq`` bounds the receipt to the window the reader actually opened, so a paged
         history cannot mark a line newer than the page as read. Reading is also the strongest form
@@ -560,7 +560,7 @@ class ChatRepository:
                     ),
                 )
             )
-        return len(inserted)
+        return list(inserted)
 
     async def chat_summaries(
         self, match_ids: list[uuid.UUID], reader_id: uuid.UUID

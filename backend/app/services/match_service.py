@@ -97,6 +97,9 @@ class MatchService:
 
         await self.session.commit()
         tracker.track(Event.LIKE, str(viewer_id), target=str(target_id), matched=created_match)
+        await tracker.record(Event.LIKE, matched=created_match)
+        if created_match:
+            await tracker.record(Event.MATCH)
         return {
             "liked": True,
             # Only the like that actually formed the pair reports a match, so a second
@@ -111,4 +114,5 @@ class MatchService:
         await self.social.add_pass(viewer_id, target_id)
         await self.session.commit()
         tracker.track(Event.PASS, str(viewer_id), target=str(target_id))
+        await tracker.record(Event.PASS)
         return {"passed": True}

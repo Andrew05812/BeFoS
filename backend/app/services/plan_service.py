@@ -716,6 +716,7 @@ class PlanService:
         tracker.track(
             Event.RECOMMENDATION_SELECTED, str(user_id), match=str(match_id), activity=activity_id
         )
+        await tracker.record(Event.RECOMMENDATION_SELECTED)
         return _newest_last(frames)
 
     async def set_declined(

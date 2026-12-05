@@ -26,8 +26,12 @@ from pathlib import Path
 import httpx
 import websockets  # comes with uvicorn[standard], the same server that answers here
 
-BASE = "http://localhost:8000/api/v1"
-WS_BASE = "ws://localhost:8000"
+# The compose stand is the default; E2E_BASE/E2E_WS_BASE/E2E_ROOT let the same journey point at a
+# local uvicorn when the published port belongs to another project (the journey never touches that
+# project's containers).
+ROOT = os.environ.get("E2E_ROOT", "http://localhost:8000").rstrip("/")
+BASE = os.environ.get("E2E_BASE", f"{ROOT}/api/v1").rstrip("/")
+WS_BASE = os.environ.get("E2E_WS_BASE", "ws://localhost:8000").rstrip("/")
 results: list[tuple[bool, str]] = []
 
 # The four words the map splits its sections on, and the two units a node's sentence can be written
@@ -1357,6 +1361,43 @@ def ready_account(
     return c.get(f"{BASE}/users/me", headers=headers).json()
 
 
+def observability_journey(c: httpx.Client, tok_a: str, uid_a: str, stamp: str) -> None:
+    """Stage 134. The operator's doors answer with numbers, not with bodies.
+
+    The development stand has no METRICS_TOKEN, so the routes are open here. A production
+    deployment would answer 404 without a token; the journey deliberately checks the development
+    shape and never pretends to have authenticated as an operator.
+    """
+    ready = c.get(f"{BASE}/health/ready")
+    body = ready.json() if ready.headers.get("content-type", "").startswith("application/json") else {}
+    check(ready.status_code == 200 and body.get("state") == "healthy",
+          "134: readiness names a healthy database", f"{ready.status_code} {body.get('state')}")
+
+    delivery = c.get(f"{BASE}/health/delivery")
+    dbody = delivery.json() if delivery.status_code == 200 else {}
+    check(delivery.status_code == 200
+          and dbody.get("state") in {"healthy", "degraded"}
+          and isinstance(dbody.get("delivery", {}).get("pending"), int),
+          "134: delivery health names a state and a queue", f"{delivery.status_code} {dbody.get('state')}")
+
+    metrics = c.get(f"{ROOT}/metrics")
+    text = metrics.text
+    check(metrics.status_code == 200 and "befos_http_requests_total" in text
+          and "befos_db_up 1" in text and "befos_delivery_pending" in text,
+          "134: metrics expose HTTP, PostgreSQL and the delivery queue", str(metrics.status_code))
+    check(tok_a not in text and uid_a not in text and f"e2e.a.{stamp}@befosmail.com" not in text,
+          "134: the metrics page carries no token, account id or address")
+
+    analytics = c.get(f"{BASE}/health/analytics", params={"days": 1})
+    abody = analytics.json() if analytics.status_code == 200 else {}
+    events = {row.get("event"): row.get("count") for row in abody.get("events", [])}
+    check(analytics.status_code == 200 and events.get("registration_completed", 0) >= 1,
+          "134: the day counts registrations without naming an account",
+          f"{analytics.status_code} {events.get('registration_completed')}")
+    check(f"e2e.a.{stamp}@befosmail.com" not in analytics.text,
+          "134: the analytics page names no address")
+
+
 def main() -> int:
     c = httpx.Client(timeout=30.0, trust_env=False)
     stamp = int(time.time())
@@ -2149,6 +2190,7 @@ def main() -> int:
     a_typed_line_is_taken_back(match_id, uid_a, uid_b, tok_a, tok_b, c)
     # 11d. a line that arrives while the peer's app is closed: storage, cursor, statuses, ack.
     delivery_journey(c, ha, hb, match_id, stamp)
+    observability_journey(c, tok_a, uid_a, stamp)
     stranger_map = c.get(f"{BASE}/matches/{match_id}/universe",
                          headers={"Authorization": f"Bearer {tok_c}"}).status_code
     check(stranger_map == 404, "the map is not open to a stranger", str(stranger_map))

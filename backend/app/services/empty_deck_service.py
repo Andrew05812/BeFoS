@@ -148,6 +148,14 @@ class EmptyDeckService:
                 preparing=bool(answer.get("someone_preparing_here", False)),
                 can_widen=bool(answer.get("can_widen_filters", False)),
             )
+            await tracker.record(
+                Event.DISCOVERY_EMPTY,
+                reason=answer["reason"],
+                audience=answer.get("audience", NONE),
+                nearby=answer.get("nearby", NONE),
+                someone_preparing_here=bool(answer.get("someone_preparing_here", False)),
+                can_widen_filters=bool(answer.get("can_widen_filters", False)),
+            )
         return answer
 
     @staticmethod

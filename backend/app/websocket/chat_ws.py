@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
 
 from app.core.context import new_request_id, request_id
 from app.core.database import AsyncSessionLocal
+from app.core import metrics
 from app.core.logging import get_logger
 from app.core.rate_limit import (
     websocket_frame_allowed,
@@ -117,12 +118,14 @@ async def _handle_socket(
     # two row reads, and none of that should be free for whoever holds an address.
     if not websocket_handshake_allowed(websocket):
         logger.warning("socket refused, handshake limit reached (match=%s)", match_id)
+        metrics.inc("befos_ws_refusals_total", reason="handshake_limit")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     user_id = await _authenticate(token)
     if user_id is None:
         logger.warning("socket refused, no usable access token (match=%s)", match_id)
+        metrics.inc("befos_ws_refusals_total", reason="token")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
@@ -131,6 +134,7 @@ async def _handle_socket(
         logger.warning(
             "socket refused, %s (match=%s user=%s)", reason, match_id, user_id
         )
+        metrics.inc("befos_ws_refusals_total", reason="pair_state")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 

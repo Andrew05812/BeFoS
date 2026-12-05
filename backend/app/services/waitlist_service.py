@@ -84,6 +84,7 @@ class WaitlistService:
         )
         await self.session.commit()
         tracker.track(Event.WAITLIST_JOINED, str(user.id))
+        await tracker.record(Event.WAITLIST_JOINED)
         return {"joined": True, "city": chosen}
 
     async def leave(self, user: User) -> None:
@@ -98,3 +99,4 @@ class WaitlistService:
         entry.cancelled_at = datetime.now(timezone.utc)
         await self.session.commit()
         tracker.track(Event.WAITLIST_LEFT, str(user.id))
+        await tracker.record(Event.WAITLIST_LEFT)

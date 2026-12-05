@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from fastapi import WebSocket, status
 
+from app.core import metrics
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -25,6 +26,8 @@ class ConnectionManager:
     async def connect(self, match_id: uuid.UUID, websocket: WebSocket, user_id: uuid.UUID) -> None:
         await websocket.accept()
         self._rooms.setdefault(match_id, []).append(Connection(websocket, user_id))
+        metrics.add_gauge("befos_ws_connections_active", 1)
+        metrics.inc("befos_ws_connections_total")
         logger.info("WS connected match=%s user=%s", match_id, user_id)
 
     def disconnect(self, match_id: uuid.UUID, websocket: WebSocket) -> None:
@@ -35,6 +38,8 @@ class ConnectionManager:
         self._rooms[match_id] = [c for c in room if c.websocket is not websocket]
         if not self._rooms[match_id]:
             self._rooms.pop(match_id, None)
+        if leaving is not None:
+            metrics.add_gauge("befos_ws_connections_active", -1)
         logger.info(
             "WS disconnected match=%s user=%s watching_left=%d",
             match_id,
@@ -49,11 +54,14 @@ class ConnectionManager:
         keep reporting a live connection into a conversation that can no longer hold a
         message, and the client has no way to find that out.
         """
-        for conn in self._rooms.pop(match_id, []):
+        closed = self._rooms.pop(match_id, [])
+        for conn in closed:
             try:
                 await conn.websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             except Exception:  # pragma: no cover - the socket is already going away
                 logger.debug("WS close failed match=%s", match_id, exc_info=True)
+        if closed:
+            metrics.add_gauge("befos_ws_connections_active", -len(closed))
         logger.info("WS room closed match=%s", match_id)
 
     async def broadcast_to_match(
@@ -80,6 +88,7 @@ class ConnectionManager:
             try:
                 await conn.websocket.send_json(payload)
             except Exception:  # pragma: no cover - network hiccup
+                metrics.inc("befos_ws_send_failures_total")
                 logger.warning("WS send failed match=%s", match_id, exc_info=True)
                 self.disconnect(match_id, conn.websocket)
 
@@ -104,6 +113,7 @@ class ConnectionManager:
                     await conn.websocket.send_json(payload)
                     sent += 1
                 except Exception as exc:  # pragma: no cover - network hiccup
+                    metrics.inc("befos_ws_send_failures_total")
                     logger.warning("WS send failed match=%s", room_id, exc_info=True)
                     self.disconnect(room_id, conn.websocket)
         return sent
@@ -121,6 +131,7 @@ class ConnectionManager:
         try:
             await websocket.send_json(payload)
         except Exception:  # pragma: no cover
+            metrics.inc("befos_ws_send_failures_total")
             logger.warning("WS personal send failed", exc_info=True)
 
     def presence(self, match_id: uuid.UUID) -> set[uuid.UUID]:

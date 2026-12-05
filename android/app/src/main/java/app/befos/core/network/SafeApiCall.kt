@@ -8,6 +8,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
+import app.befos.core.diagnostics.ClientDiagnostics
 import kotlinx.serialization.Serializable
 
 sealed interface ApiResult<out T> {
@@ -107,18 +108,23 @@ fun defaultHttpMessage(code: Int): String = when (code) {
 suspend inline fun <reified T> HttpClient.apiCall(
     crossinline block: HttpRequestBuilder.() -> Unit,
 ): ApiResult<T> {
+    val started = System.nanoTime()
     val response: HttpResponse = try {
         request(block)
     } catch (e: Exception) {
+        ClientDiagnostics.recordHttp(-1, (System.nanoTime() - started) / 1_000_000)
         return ApiResult.Error(-1, friendlyNetworkMessage(e))
     }
+    val elapsed = (System.nanoTime() - started) / 1_000_000
     return if (response.status.isSuccess()) {
         try {
-            ApiResult.Success(response.body<T>())
+            ApiResult.Success(response.body<T>()).also { ClientDiagnostics.recordHttp(response.status.value, elapsed) }
         } catch (e: Exception) {
+            ClientDiagnostics.recordHttp(-2, elapsed)
             ApiResult.Error(-2, "Не удалось получить данные. Попробуйте ещё раз.")
         }
     } else {
+        ClientDiagnostics.recordHttp(response.status.value, elapsed)
         parseError(response)
     }
 }
@@ -127,11 +133,14 @@ suspend inline fun <reified T> HttpClient.apiCall(
 suspend inline fun HttpClient.apiCallUnit(
     crossinline block: HttpRequestBuilder.() -> Unit,
 ): ApiResult<Unit> {
+    val started = System.nanoTime()
     val response: HttpResponse = try {
         request(block)
     } catch (e: Exception) {
+        ClientDiagnostics.recordHttp(-1, (System.nanoTime() - started) / 1_000_000)
         return ApiResult.Error(-1, friendlyNetworkMessage(e))
     }
+    ClientDiagnostics.recordHttp(response.status.value, (System.nanoTime() - started) / 1_000_000)
     return if (response.status.isSuccess()) {
         ApiResult.Success(Unit)
     } else {
@@ -150,11 +159,15 @@ suspend inline fun HttpClient.apiCallUnit(
 suspend inline fun HttpClient.apiCallBytes(
     crossinline block: HttpRequestBuilder.() -> Unit,
 ): ApiResult<ByteArray> {
+    val started = System.nanoTime()
     val response: HttpResponse = try {
         request(block)
     } catch (e: Exception) {
+        ClientDiagnostics.recordHttp(-1, (System.nanoTime() - started) / 1_000_000)
         return ApiResult.Error(-1, friendlyNetworkMessage(e))
     }
+    val elapsed = (System.nanoTime() - started) / 1_000_000
+    ClientDiagnostics.recordHttp(response.status.value, elapsed)
     return if (response.status.isSuccess()) {
         try {
             ApiResult.Success(response.bodyAsBytes())

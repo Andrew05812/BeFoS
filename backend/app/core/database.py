@@ -6,6 +6,7 @@ import asyncpg
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
+from app.core import metrics
 from app.core.config import settings
 from app.core.logging import get_logger
 
@@ -94,6 +95,7 @@ async def checkout_connection(session: AsyncSession) -> None:
         except _DROPPED_CONNECTION as error:
             if attempt:
                 raise
+            metrics.inc("befos_db_connection_dropped_total")
             logger.warning(
                 "discarded a database connection the server dropped (%s), retrying the checkout",
                 type(error).__name__,
@@ -113,6 +115,7 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
         try:
             await checkout_connection(session)
         except Exception as error:
+            metrics.inc("befos_db_checkout_failures_total")
             logger.warning("no database connection for this request (%s)", type(error).__name__)
             raise DatabaseUnavailable from error
     except BaseException:

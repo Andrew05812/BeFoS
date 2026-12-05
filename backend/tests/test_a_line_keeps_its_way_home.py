@@ -730,7 +730,7 @@ async def test_the_delivery_health_is_aggregate_and_never_names_a_person_or_a_bo
     assert probe.status_code == 200, probe.text
     body = probe.json()
     assert body["status"] == "ok"
-    assert set(body) == {"status", "delivery", "worker"}
+    assert set(body) == {"status", "state", "delivery", "worker"}
     assert set(body["worker"]) >= {"running", "listener", "sweeps", "frames", "failures"}
     assert body["delivery"]["pending"] >= 1
 

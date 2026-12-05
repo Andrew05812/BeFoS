@@ -7,6 +7,7 @@ import time
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core import metrics
 from app.core.context import adopt_inbound, request_id
 from app.core.logging import get_logger
 
@@ -51,6 +52,11 @@ class RequestContextMiddleware:
             await send(message)
 
         token = request_id.set(rid)
+        # The scrape itself is not product traffic; counting it would make the monitor the loudest
+        # caller in its own ledger.
+        metered = scope["path"] != "/metrics"
+        if metered:
+            metrics.add_gauge("befos_http_requests_in_flight", 1)
         try:
             try:
                 await self.app(scope, receive, send_with_id)
@@ -58,13 +64,26 @@ class RequestContextMiddleware:
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 line = f"{target} -> {status} in {elapsed_ms:.1f} ms"
                 quiet = scope["path"].startswith(_QUIET_PATHS)
+                route = getattr(scope.get("route"), "path", None) or metrics.normalize_path(
+                    scope["path"]
+                )
+                if metered:
+                    metrics.record_http(scope["method"], route, status, elapsed_ms / 1000)
+                    metrics.add_gauge("befos_http_requests_in_flight", -1)
+                fields = {
+                    "event_name": "http_request",
+                    "method": scope["method"],
+                    "route": route,
+                    "status": status,
+                    "duration_ms": round(elapsed_ms, 1),
+                }
                 # Logged while the id is still current: this line is the one an operator
                 # searches by, and an access log stamped "-" ties nothing to anything.
                 if elapsed_ms >= SLOW_MS and not quiet:
-                    logger.warning("slow request %s", line)
+                    logger.warning("slow request %s", line, extra=fields)
                 elif not quiet:
-                    logger.info("request %s", line)
+                    logger.info("request %s", line, extra=fields)
                 else:
-                    logger.debug("request %s", line)
+                    logger.debug("request %s", line, extra=fields)
         finally:
             request_id.reset(token)

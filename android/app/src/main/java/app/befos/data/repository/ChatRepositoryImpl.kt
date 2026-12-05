@@ -9,6 +9,7 @@ import app.befos.core.network.defaultHttpMessage
 import app.befos.core.network.friendlyNetworkMessage
 import app.befos.core.network.localizeBackendError
 import app.befos.core.network.map
+import app.befos.core.diagnostics.ClientDiagnostics
 import app.befos.data.mapper.toDomain
 import app.befos.data.remote.ApiService
 import app.befos.domain.model.Message
@@ -136,6 +137,7 @@ class ChatSocket(
                     session = this
                     _connected.value = true
                     opened = true
+                    ClientDiagnostics.recordSocketConnected()
                     for (frame in incoming) {
                         if (frame is Frame.Text) {
                             parse(frame.readText())?.let { _events.tryEmit(it) }
@@ -152,6 +154,7 @@ class ChatSocket(
             } finally {
                 session = null
                 _connected.value = false
+                if (opened) ClientDiagnostics.recordSocketDropped()
             }
             failures = if (opened) 0 else failures + 1
             delay(reconnectBackoffMs(failures))
@@ -362,15 +365,19 @@ class ChatRepositoryImpl(
 
     override suspend fun send(matchId: String, body: String, clientMsgId: String?): ApiResult<Message> =
         api.sendMessage(matchId, body, clientMsgId).map { it.toDomain() }
+            .also { if (it is ApiResult.Error) ClientDiagnostics.recordSendFailure() }
 
-    override suspend fun sync(matchId: String, afterSeq: Long): ApiResult<MessageSync> =
-        api.syncMessages(matchId, afterSeq = afterSeq).map { page ->
+    override suspend fun sync(matchId: String, afterSeq: Long): ApiResult<MessageSync> {
+        val result = api.syncMessages(matchId, afterSeq = afterSeq).map { page ->
             MessageSync(
                 messages = page.messages.map { it.toDomain() },
                 nextSeq = page.nextSeq,
                 hasMore = page.hasMore,
             )
         }
+        if (result is ApiResult.Error) ClientDiagnostics.recordSyncFailure()
+        return result
+    }
 
     override suspend fun acknowledgeDelivered(matchId: String, messageIds: List<String>): ApiResult<Int> =
         api.acknowledgeDelivered(matchId, messageIds).map { it.delivered }

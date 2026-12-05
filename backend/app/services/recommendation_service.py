@@ -79,6 +79,7 @@ class RecommendationService:
         existing = await self.activities.list_recommendations(match_id)
         if existing and not force:
             tracker.track(Event.RECOMMENDATION_VIEWED, str(user_id), match=str(match_id))
+            await tracker.record(Event.RECOMMENDATION_VIEWED)
             return await self._hydrate(existing, user_id, partner_id, match_id)
 
         a, b = await self._signals([match.user_a_id, match.user_b_id])
@@ -126,6 +127,7 @@ class RecommendationService:
         await self.activities.replace_recommendations(match_id, recs)
         await self.session.commit()
         tracker.track(Event.RECOMMENDATION_VIEWED, str(user_id), match=str(match_id), count=len(recs))
+        await tracker.record(Event.RECOMMENDATION_VIEWED, count=len(recs))
         chosen, partner_chosen, declined, times = await self._decisions(
             user_id, partner_id, match_id, [item["activity_id"] for item in recs]
         )

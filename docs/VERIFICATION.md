@@ -4185,3 +4185,64 @@ image` — **385/385**, включая прежние городские про�
 **Что не проверено.** Настоящий FCM/push (провайдера нет, `push_unavailable` —
 проверенный отказ, не доставка); многоэкземплярный backend за балансировщиком; устройство
 Android с выключенным экраном; CI на этом SHA (числа CI не смешиваются с локальными).
+
+## Стадия 134: продукт видно — health, метрики, логи и аналитика без имён
+
+Замер 2026-12-05. Дерево — ветка `stage134-observability-production-operations` поверх `main` =
+`6cc4020` (Stage 133 слита). Локальный стенд — PostgreSQL 17 на порту 5433; Docker на хосте занят
+чужим проектом (`myapp`), поэтому живой путь гонялся локальным `uvicorn` на `127.0.0.1:8100`.
+
+**Схема.** Пустая база `befos_s134mig`, поднятая `alembic upgrade head` (ревизия
+`b9f2c7d4e6a1`), даёт `alembic check` «No new upgrade operations detected» и
+**30 таблиц приложения и 90 их индексов** (31 и 91 с `alembic_version`). `downgrade
+a7d3c6e1f9b2` оставляет 29 и 89 (30 и 90 с `alembic_version`), повторный `upgrade head`
+возвращает 31 и 91. Новая таблица — `analytics_daily` (`day`, `event`, `dimensions`,
+`count`, `updated_at`, PK по первым трём); `downgrade` снимает только её.
+
+**Backend.** Новый файл `tests/test_the_product_can_be_seen.py` — **16 passed** за 11.14 с
+(`befos_test_44`): liveness при мёртвой базе, readiness 503 с бюджетом 2 с и без утечки текста
+драйвера, readiness 200, состояния доставки `degraded`/`healthy`, HTTP-счётчик и его статус,
+сворачивание UUID в шаблон маршрута, отсутствие токена/адреса/id в скрейпе, закрытие `/metrics`
+токеном и 404 в production, JSON-поля логгера, сценарий бизнес-ошибки `discovery/401`,
+суточный счётчик регистрации, отбрасывание запрещённых измерений и отдельная дверь аналитики.
+Полный ряд на финальном дереве: **1392 passed, 7 failed, 2 warnings** за 1666.86 с (0:27:46),
+база `befos_test_43`, артефакт `stage134_full_suite3.log`. Семь красных — те же прежние
+городские проверки, что и на Stage 133: `test_discovery_pagination` (1), пустая колода (4),
+городской поиск (2); они воспроизводятся на неизменённом `main` и являются C-локалью локального
+Windows-кластера (`lower()` не складывает кириллицу), а не продуктом.
+
+**Android.** `./gradlew :app:testDebugUnitTest :app:assembleDebug`: **911 tests, 0 failed,
+0 skipped**, **92 XML-отчёта**, `BUILD SUCCESSFUL in 1m 15s`, 44 задачи (6 executed, 38
+up-to-date), `exit 0`, артефакт `stage134_android_full.log`. Приращение — четыре сверки нового
+`core/diagnostics/ClientDiagnosticsTest.kt` (сетевой отказ, 5xx/4xx, ошибка разбора, сокет и
+sync/send); счётчики локальны, никуда не отправляются. Живого прогона на телефоне не было.
+
+**Живой путь.** `backend/e2e_journey.py` против локального `uvicorn` на `127.0.0.1:8100`
+(база `befos_e2e134`, `alembic upgrade head`; `E2E_PSQL_CMD` — локальный `psql` 17):
+**E2E RESULT: 387/391 passed**, `exit 0`, артефакт `stage134_e2e_final.log`. Все шесть отметок
+`134:` — `[PASS]`: readiness `200 healthy`, доставка `200 healthy`, `/metrics` с HTTP/PostgreSQL/
+очередью, отсутствие токена/account id/адреса в скрейпе, суточный счётчик регистраций `5` (в
+базе на момент чтения), отсутствие адреса на странице аналитики. Четыре `[FAIL]` — те же прежние
+городские проверки C-локали. Перезапуск backend в этом прогоне не выполнялся
+(`E2E_RESTART_CMD` не задан); он снят в Stage 133, а в этой стадии код доставки не менялся.
+
+**Копия и восстановление.** На локальном кластере снят `pg_dump --format=custom` базы
+`befos_test_32` (88 КБ), восстановлен `pg_restore --no-owner --exit-on-error` в отдельную
+`befos_s134backup_dst` — exit 0. Отпечаток `backend/ops/backup_fingerprint.sql` на источнике и
+копии — по 53 строки, `diff -u` пуст (включая `analytics_daily=1`). Отдельно восстановлена
+схема `befos_s134mig` в `befos_s134mig_dst`: `alembic check` чистый, `version_num =
+b9f2c7d4e6a1`. Восстановление поверх production не выполнялось и не заявляется.
+
+**CI.** PR #165, дерево `c1657cf`: run `47564873530` — **1399 passed** за 754.03 с в
+`backend test suite` (семь локальных городских падений на Linux-раннере не воспроизводятся),
+**391/391** в `live journey against the built image`, зелёные `schema matches the models`,
+`mobile tests and debug build` (`BUILD SUCCESSFUL in 1m 22s` тесты, `25s` сборка) и `backend
+python`; run `47564873537` — `backend python` 1m14s; CodeQL и `no published flaw in either
+resolved graph` — pass. Числа CI и локальные не смешиваются: 1392+7 и 1399 — один и тот же
+набор на двух разных локалях.
+
+**Что не проверено.** Внешний мониторинг/Alertmanager не подключён (правила в
+`docs/OBSERVABILITY.md` §3 — подготовленная конфигурация); многоэкземплярного backend и
+балансировщика не было; реального Android-устройства и push нет; автоматического расписания
+резервных копий в репозитории нет; production-поведение JSON-логов снимается при первом
+развёртывании, а не локальным стендом.

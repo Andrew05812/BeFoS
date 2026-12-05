@@ -70,6 +70,7 @@ from app.core.consent import CONSENT_VERSION  # noqa: E402
 from app.core.rate_limit import reset_auth_limiter, reset_rate_limiters  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.models import (  # noqa: E402
+    AnalyticsDaily,
     Block,
     CompatibilityProfile,
     DiscoveryQueue,
@@ -95,8 +96,10 @@ from app.models import (  # noqa: E402
     WaitlistEntry,
 )
 from app.seed import _seed_catalogs  # noqa: E402
+from app.services import analytics_store  # noqa: E402
 
 _DOMAIN_MODELS = (
+    AnalyticsDaily,
     # The member rows are children of the plan and the plan a child of the pair, so both go before
     # `Match`; the order of this tuple is the order the next test's clean-up runs in.
     SharedPlanMember,
@@ -336,6 +339,9 @@ async def client() -> AsyncClient:
         for model in _DOMAIN_MODELS:
             await db.execute(delete(model))
         await db.commit()
+        # Events counted by the previous case but not yet flushed belong to rows this clean-up
+        # just removed; writing them into the next case's database would be a leak between cases.
+        analytics_store.reset()
     app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
