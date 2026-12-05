@@ -4233,6 +4233,14 @@ sync/send); счётчики локальны, никуда не отправл�
 схема `befos_s134mig` в `befos_s134mig_dst`: `alembic check` чистый, `version_num =
 b9f2c7d4e6a1`. Восстановление поверх production не выполнялось и не заявляется.
 
+**CI.** PR #165, дерево `c1657cf`: run `47564873530` — **1399 passed** за 754.03 с в
+`backend test suite` (семь локальных городских падений на Linux-раннере не воспроизводятся),
+**391/391** в `live journey against the built image`, зелёные `schema matches the models`,
+`mobile tests and debug build` (`BUILD SUCCESSFUL in 1m 22s` тесты, `25s` сборка) и `backend
+python`; run `47564873537` — `backend python` 1m14s; CodeQL и `no published flaw in either
+resolved graph` — pass. Числа CI и локальные не смешиваются: 1392+7 и 1399 — один и тот же
+набор на двух разных локалях.
+
 **Что не проверено.** Внешний мониторинг/Alertmanager не подключён (правила в
 `docs/OBSERVABILITY.md` §3 — подготовленная конфигурация); многоэкземплярного backend и
 балансировщика не было; реального Android-устройства и push нет; автоматического расписания
