@@ -10140,7 +10140,10 @@ C печатается уже после него же. Финальным чи�
   `test_the_search_city_a_person_names_narrows_the_deck_that_answers`, и они **воспроизводятся на
   неизменённом main `9007135`**: целевой прогон тех же файлов там дал те же **7 failed, 47 passed**
   за 77.86 с ÷ 83.10 с. Android: **907 passed, 0 failed, 0 skipped**, `BUILD SUCCESSFUL`, `assembleDebug`
-  зелёный. Живой путь — см. `docs/VERIFICATION.md`, стадия 133; там же названные ограничения:
+  зелёный. CI PR #163 (голова `1ec9359`, merge `b44a07a`, одно дерево): `backend test suite` —
+  **1383 passed** за 845.20 с, `live journey` — **385/385**, `mobile tests and debug build`,
+  `schema matches the models`, `backend python`, dependency guard и CodeQL — все зелёные.
+  Живой путь — см. `docs/VERIFICATION.md`, стадия 133; там же названные ограничения:
   многоэкземплярного стенда, настоящего push и живого телефона не было.
 
 ## [0.1.0-beta] — 2026-10-06

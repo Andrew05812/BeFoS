@@ -4173,6 +4173,15 @@ deck finds the one account`, `a deck whose one matching card was answered is exh
 а не регрессия доставки. Живой путь гонял REST/WS, но **не Android-приложение**: «приложение
 закрыто» здесь означает отсутствие сокета у клиента, а не убитый процесс на телефоне.
 
+**CI.** PR #163, голова `1ec9359`, merge-коммит `b44a07a` — то же дерево
+(`acb4e937e42c8d32200ae41607b5c1902b0557bc`). Все обязательные проверки зелёные:
+`backend test suite` — **1383 passed, 2 warnings** за 845.20 с (0:14:05), `schema matches the models`
+— 34 с (подъём с нуля, `alembic check`, downgrade base и обратно), `live journey against the built
+image` — **385/385**, включая прежние городские проверки на Linux, `mobile tests and debug build` —
+4m26s, `backend python` — 1m14s, `no published flaw in either resolved graph` — 59 с, `CodeQL` — 2 с.
+Прогоны `47537678651` и `47537678734`. Локальные 7 падений были свойством C-локали Windows-кластера:
+на CI те же проверки зелёные, и это подтверждает объяснение, а не отменяет его.
+
 **Что не проверено.** Настоящий FCM/push (провайдера нет, `push_unavailable` —
 проверенный отказ, не доставка); многоэкземплярный backend за балансировщиком; устройство
 Android с выключенным экраном; CI на этом SHA (числа CI не смешиваются с локальными).
