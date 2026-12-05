@@ -3,7 +3,18 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint, Index, text
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -49,6 +60,22 @@ class Message(TimestampMixin, Base):
     match_id: Mapped[uuid.UUID] = mapped_column(
         # ix_message_match_created already covers match_id as its leading column.
         ForeignKey("matches.id", ondelete="CASCADE"), nullable=False
+    )
+    # Stage 133. A monotonic position in the conversation, used as the reconnect cursor and never
+    # as a clock. The value comes from the database's own identity sequence, assigned at INSERT; rows
+    # that share one transaction commit together, and one transaction is one send. Every send into a
+    # pair holds that pair's lock (``SocialRepository.lock_pair``) from before the insert until
+    # COMMIT, so a higher ``seq`` of the conversation becomes visible only after every lower one has
+    # committed: ``seq > cursor`` has no hole for one pair. Existing rows are numbered by revision
+    # ``a7d3c6e1f9b2`` in stored order, and a client reconciles a socket frame with a sync page on the
+    # id and the seq, which is also how it deduplicates what was carried twice.
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
+    # Stage 133. The moment the recipient's device acknowledged holding this line. Null is the honest
+    # answer for a stored line nobody confirmed: «sent» is not «delivered». The line's own column answers
+    # history and the match card without a join; `message_deliveries` below is the durable per-recipient
+    # record the server's own backlog and reconciliation read from.
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     sender_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
@@ -104,6 +131,89 @@ class Message(TimestampMixin, Base):
             "client_msg_id",
             unique=True,
             postgresql_where=text("client_msg_id IS NOT NULL"),
+        ),
+        # The reconnect read asks for one pair's lines above a position and takes them in sequence
+        # order. Without this key it sorts the whole conversation on every dial.
+        Index("ix_message_match_seq", "match_id", "seq"),
+    )
+
+
+# The states of one durable delivery attempt, as the server's own backlog sees them. A pending row is
+# not an error: it is a line waiting for the other device to fetch it, and waiting is the normal state of a
+# recipient who is not holding the phone. `delivered` and `read` are written only by that device's ack.
+DELIVERY_PENDING = "pending"
+DELIVERY_DELIVERED = "delivered"
+DELIVERY_READ = "read"
+# The line was taken back before anyone could fetch it. A cancelled row is not a lost line: it is
+# the record of a send whose words the sender erased, and the peer has already been told so.
+DELIVERY_CANCELLED = "cancelled"
+
+
+
+class MessageDelivery(TimestampMixin, Base):
+    """One stored line's durable path to the other device, per recipient.
+
+    `messages` is the source of truth and this table never restates its body, sender or time. It
+    exists so the promise «you may close the app» survives the process that carried the send: the row
+    is written in the same transaction as the message (``ChatRepository.add_message``), so either both
+    commit or neither does, and a backend restarted after the commit finds the row where a lost
+    WebSocket frame would have left nothing. The delivered state is the recipient's ack, never a
+    socket write: a frame handed to a socket is not a frame seen by a person.
+
+    One message has one recipient in this product — a match is two people — so the unique key is the
+    message and not a (message, recipient) pair. If group conversations ever arrive, the key becomes
+    that pair.
+    """
+
+    __tablename__ = "message_deliveries"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    # Carried beside the message so a pair's backlog is one indexed read and a dissolved pair takes
+    # its queue rows with it through the same cascade as its chat.
+    match_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("matches.id", ondelete="CASCADE"), nullable=False
+    )
+    recipient_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=DELIVERY_PENDING, server_default=DELIVERY_PENDING
+    )
+    # Live-notification attempts, not user attempts. A recipient who is offline costs none: there is
+    # no socket to send to, and the next sync is the delivery.
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # How many sends reused this message's client id. A lost answer is a retry, not a second line;
+    # this is the number an operator reads when the client swears it pressed once.
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # How many reconnect syncs handed this line back. The dedup is the client's job, but a spike here
+    # says the live channel is dropping frames, which is the thing to fix.
+    replay_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # When a live notification to this recipient may next be attempted. NULL is «not scheduled»:
+    # the row is waiting for the recipient's phone, not for a retry clock.
+    next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A class name, never an exception message: driver text can carry a DSN or a sentence from a private conversation.
+    last_error: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+    message: Mapped["Message"] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_message_delivery_message"),
+        # The dispatcher's only query: waiting rows whose retry time has come.
+        Index("ix_message_delivery_due", "status", "next_attempt_at"),
+        # The per-pair read behind a reconnect: this recipient, this conversation, not yet acked.
+        Index(
+            "ix_message_delivery_recipient",
+            "recipient_id",
+            "match_id",
+            "status",
         ),
     )
 

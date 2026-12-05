@@ -639,6 +639,42 @@ null = не погашен). Индекс `ix_auth_challenges_token_hash` — е
 код и лимит 20 выдач в сутки на аккаунт делают перебор невыгодным; тот же лимит ограничивает
 принятия, чтобы приглашение не стало каналом накрутки.
 
+### `messages` (стадия 133): `seq` и `delivered_at`
+
+`seq` (`BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL`) — место строки в переписке пары, курсор
+восстановления после разрыва. Вставляет его база в момент `INSERT`, под замком пары; существующие
+строки перенумерованы ревизией в порядке сохранения (`created_at`, затем `id`) через `ROW_NUMBER`.
+`GENERATED ALWAYS` — потому что код ничего не пишет в колонку: строка, пришедшая с нулевым `seq`,
+получает значение лишь потому, что PostgreSQL подставляет `DEFAULT`, и только этот путь держит
+номер «около» уже сохранённого (см. `app/models/chat.py`). Индекс `ix_message_match_seq (match_id,
+seq)` — окно `seq > cursor` для каждой пары.
+
+Почему окно без дыр, хотя `seq` — последовательность базы, а не пары: каждая запись в пару держит
+`pg_advisory_xact_lock` пары (теперь `SocialRepository.lock_pair` — две строки `users` в порядке
+`id`, `KEY SHARE` + `NO KEY UPDATE`) до `COMMIT`. Две записи в одну пару не коммитятся
+переставленными: номер вставки становится виден только после того, как видны все меньшие. Замок
+пер-парный, а не глобальный, поэтому вторая переписка не ждёт первой.
+
+`delivered_at` (timestamptz, null) — момент, когда устройство получателя подтвердило, что держит
+строку. Пишет только оно.
+
+### `message_deliveries` — очередь рядом со строкой
+
+`id` (UUID PK), `message_id` (FK `messages.id`, **CASCADE**, **UNIQUE** — `uq_message_delivery_message`),
+`match_id` (FK `matches.id`, CASCADE), `recipient_id` (FK `users.id`, CASCADE), `status` (String 16,
+по умолчанию `pending`: `pending` | `delivered` | `read` | `cancelled`), `attempts` (int, 0),
+`retry_count` (int, 0), `replay_count` (int, 0), `next_attempt_at` (timestamptz, null),
+`notified_at` (timestamptz, null), `delivered_at` (timestamptz, null), `read_at` (timestamptz,
+null), `last_error` (String 120, null — **имя класса** исключения, не текст), `created_at`,
+`updated_at`. Индексы: `ix_message_delivery_due (status, next_attempt_at)` — что пора отдать;
+`ix_message_delivery_recipient (recipient_id, status, match_id)` — что ждёт человек в каждой паре.
+
+Один ряд на строку, чей получатель — не автор, и он пишется **той же транзакцией** как и сама
+`messages`-строка, перед `pg_notify('befos_delivery', …)`. Ряд может потеряться в промежутках
+между `INSERT` и `COMMIT` — тогда потеряна и строка, потерь ровно один факт. Повтор уже
+подтверждённой строки ничего не двигает; `delivered_at`/`read_at` ставятся один раз. Отзыв и
+растворение пары берут ряд за собой (`cancelled` / `CASCADE`).
+
 ### `waitlist_entries`
 `id` (UUID PK), `user_id` (FK `users.id`, cascade, **UNIQUE** — `uq_waitlist_entry_account`),
 `city` (String 120, null), `cancelled_at` (timestamptz, null — снятая отметка), `notified_at`
@@ -650,15 +686,16 @@ null = не погашен). Индекс `ix_auth_challenges_token_hash` — е
 отдельным согласием; пока его не существует, ни один экран не обещает письмо
 (`docs/RELEASE.md` §11 пункт 10).
 
-Постоянный счёт этой стадии: пустая база `befos_s132counts_final2`, поднятая `alembic upgrade head`
-(прогон 2026-11-10T02:46:12Z), даёт `alembic check` «No new upgrade operations detected», а
-`pg_tables`/`pg_indexes` при `schemaname='public'` — **29 таблиц и 85 индексов**; после
-`downgrade -1` (`b1f4a9c2e7d3`) — 27 и 79, после обратного `upgrade head` — снова 29 и 85;
-после `downgrade base` остаётся 1 таблица и 1 индекс (`alembic_version`), а повторный
-`upgrade head` возвращает 29 и 85. То есть ревизия приносит ровно две таблицы и шесть индексов.
-Моделей в `app/models` 28;
-`grep __tablename__` считает столько же, а `alembic check` пуст — заявленное и мигрированное
-совпадают.
+Постоянный счёт этой стадии: пустая база `befos_s133mcnt`, поднятая `alembic upgrade head`,
+даёт `alembic check` «No new upgrade operations detected», а `pg_tables`/`pg_indexes` при
+`schemaname='public'` — **29 таблиц приложения и 89 их индексов** (плюс служебная `alembic_version` со своим pkey: `pg_tables`/`pg_indexes` без фильтра дают 30 и 90); после `downgrade d2f8a4c9b1e7` — 28 и 84 (29 и 85 с `alembic_version`),
+после обратного `upgrade head` — снова 30 и 90; после `downgrade base` остаётся только
+`alembic_version`, а повторный `upgrade head` возвращает 30 и 90. То есть ревизия приносит
+ровно одну таблицу (`message_deliveries`) и пять индексов: первичный ключ
+`message_deliveries_pkey`, уникальный `uq_message_delivery_message`, два объявленных в ревизии
+`ix_message_delivery_due` и `ix_message_delivery_recipient` и `ix_message_match_seq` на `messages`.
+Моделей, у которых есть `__tablename__`, 29 —
+`alembic check` пуст, заявленное и мигрированное совпадают.
 
 ## Пул и что он не покрывает
 

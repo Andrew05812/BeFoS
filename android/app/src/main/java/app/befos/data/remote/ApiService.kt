@@ -11,6 +11,8 @@ import app.befos.data.model.BlockedUsersDto
 import app.befos.data.model.ChangePasswordRequest
 import app.befos.data.model.ConsentAcceptRequest
 import app.befos.data.model.ConsentDto
+import app.befos.data.model.DeliveredRequest
+import app.befos.data.model.DeliveredResultDto
 import app.befos.data.model.EmailConfirmationRequest
 import app.befos.data.model.InviteDto
 import app.befos.data.model.InvitePreviewDto
@@ -636,6 +638,34 @@ class ApiService(private val client: HttpClient) {
             url(endpoint("matches/$matchId/messages"))
             parameter("limit", limit)
             if (beforeId != null) parameter("before_id", beforeId)
+        }
+
+    /**
+     * Stage 133. What this device missed, from the conversation's own position rather than a time.
+     *
+     * `afterSeq` is the newest `seq` the phone has stored; the answer is ascending from it and its
+     * `next_seq` is the cursor the following call asks from, so a page that ended with more behind
+     * it costs one call, not a guess at a timestamp that two lines can share.
+     */
+    suspend fun syncMessages(matchId: String, afterSeq: Long, limit: Int = 100): ApiResult<MessagePageDto> =
+        client.apiCall {
+            method = HttpMethod.Get
+            url(endpoint("matches/$matchId/messages"))
+            parameter("after_seq", afterSeq)
+            parameter("limit", limit)
+        }
+
+    /**
+     * Stage 133. This device says it holds these lines.
+     *
+     * Only the recipient's own installation can say it, and only a line it is not the author of:
+     * the server answers the ids it moved — zero on a repeat — and tells the other side.
+     */
+    suspend fun acknowledgeDelivered(matchId: String, messageIds: List<String>): ApiResult<DeliveredResultDto> =
+        client.apiCall {
+            method = HttpMethod.Post
+            url(endpoint("matches/$matchId/messages/delivered"))
+            setBody(DeliveredRequest(messageIds))
         }
 
     suspend fun sendMessage(

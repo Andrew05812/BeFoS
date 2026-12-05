@@ -61,16 +61,64 @@ class SocialRepository:
         belonging to nobody. Nothing re-runs the check: liking removes each person from the
         other's deck, so the match is lost silently and for good.
 
-        A transaction-scoped advisory lock keyed on the unordered pair makes the two likes
-        take turns. The second one starts its read only after the first has committed, so it
-        sees the first's like and forms the pair — once, since the first already answered no.
-        The lock is released by the same COMMIT that ends the request, and a different pair
-        never waits on it.
+        A row lock on the two people, taken in id order, makes the two likes take turns: the
+        second one starts its read only after the first has committed, so it sees the first's
+        like and forms the pair — once, since the first already answered no. The
+        transaction-scoped KEY SHARE lock ends with the same COMMIT, and a different pair never
+        waits on it.
+
+        The two rows are what keeps this lock ordered with every other writer of a pair. An
+        account erasure cascades matches away while it holds the two people's rows, and a send
+        touches them through the foreign keys of the message and of the queue row; a transaction
+        that holds two pairs always meets the people in the order of their ids, so no two such
+        transactions can wait on each other in a cycle. Stage 133 first keyed the lock on a
+        hashed advisory pair, and two hashed keys have no such order: an erasure of a person with
+        several partners took them sorted while a like or a send took its own pair inside, and
+        the two closed a cycle (deadlock) on the same two people.
+
+        The lock a row is taken *in* is KEY SHARE plus NO KEY UPDATE: there is no UPDATE or FOR
+        SHARE ``OF users`` form, because a message neither updates a person nor waits on anyone's
+        update of their non-key columns. Those two modes are what the pair writers wait on — the
+        account's erasure, which changes this account's non-key columns (`is_deleted`, `email`,
+        `password_hash`) and so is exactly what a chat write must not proceed over, and an erasure
+        that is dissolving a match this account is in. A pair write therefore waits while a
+        partner's account is being deleted in the same or the opposite direction, which is what
+        keeps a match from being written against a person who is gone.
         """
         ua, ub = ordered_pair(a, b)
         await self.session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:ua), hashtext(:ub))"),
-            {"ua": str(ua), "ub": str(ub)},
+            text("SELECT id FROM users WHERE id IN (:ua, :ub) ORDER BY id FOR KEY SHARE"),
+            {"ua": ua, "ub": ub},
+        )
+        # The account erasure takes the same two rows in UPDATE, and it is matched exactly: it
+        # is serialised against the pair lock above because of the rows it shares with it.
+        await self.session.execute(
+            text("SELECT id FROM users WHERE id IN (:ua, :ub) ORDER BY id FOR NO KEY UPDATE"),
+            {"ua": ua, "ub": ub},
+        )
+
+    async def lock_erasure(self, user_id: uuid.UUID) -> None:
+        """Hold this person and every partner their edges name, in the one order all writers share.
+
+        An erasure is going to write the account's own row and dissolve each pair it is in, so it
+        needs both kinds of lock. Taking them as two steps in this transaction's own order is what
+        deadlocks: this erasure holds its account row and then waits for a partner's pair row, while
+        a like for that pair holds the partner and waits for the account. Taking the whole set up
+        front, sorted by id, cannot close that cycle — every pair writer takes its two rows sorted
+        too, so this set is an extension of the same order rather than an insertion into it.
+
+        The set is read from committed edges before the rows are held; one more edge arriving after
+        the lock begins waits on this person's row, which the lock holds, so the re-read inside
+        ``purge_social_graph`` still sees every pair this transaction must dissolve.
+        """
+        partners = await self._purge_lock_targets(user_id)
+        held = sorted({user_id, *partners}, key=str)
+        await self.session.execute(
+            text(
+                "SELECT id FROM users WHERE id = ANY(CAST(:ids AS uuid[]))"
+                " ORDER BY id FOR NO KEY UPDATE"
+            ),
+            {"ids": held},
         )
 
     async def add_like(
@@ -344,12 +392,13 @@ class SocialRepository:
 
         The purge is a writer: it deletes Match rows and lets their CASCADE take child
         messages and read receipts. ``ChatService._require_membership_for_write`` and
-        ``MatchService.like`` both serialise on the pair advisory lock, and
-        ``SafetyService.block`` does too — a purge that skipped that lock could land in the
-        window between a chat write's post-lock ``match_still_present`` re-check and its own
-        ``INSERT INTO messages`` and produce a foreign-key violation, or miss a Match row
-        whose parent like committed after the purge had already listed. Holding the same
-        lock, in a canonical order across the pairs, makes the two take turns.
+        ``MatchService.like`` both serialise on the pair lock, and ``SafetyService.block`` does
+        too — a purge that skipped that lock could land in the window between a chat write's
+        post-lock ``match_still_present`` re-check and its own ``INSERT INTO messages`` and produce
+        a foreign-key violation, or miss a Match row whose parent like committed after the purge
+        had already listed. The pair lock is the two people's rows at KEY SHARE, so a purge of a
+        person with several partners holds exactly the rows every writer for those pairs must also
+        take, and takes them in one order all such transactions share.
         """
         for other in await self._purge_lock_targets(user_id):
             await self.lock_pair(user_id, other)

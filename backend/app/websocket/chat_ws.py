@@ -18,6 +18,11 @@ from app.core.security import decode_token
 from app.core.exceptions import NotFoundError
 from app.models import Match, User
 from app.services.chat_service import ChatService, message_frame
+from app.services.delivery_service import (
+    max_seq as conversation_high_water,
+    note_connected,
+    note_framed,
+)
 from app.websocket.manager import manager
 
 logger = get_logger(__name__)
@@ -143,6 +148,18 @@ async def _handle_socket(
         {"type": "presence", "user_id": str(user_id), "online": True},
         exclude=websocket,
     )
+    # The client opens its cursor here, so the sync that follows a reconnect has a number to ask
+    # from instead of a page it invents. Read after the pair was authorised: a socket that cannot sit
+    # in this room is not told where the room's conversation stands.
+    await note_connected(match_id, user_id)
+    await manager.send_personal(
+        websocket,
+        {
+            "type": "sync_ready",
+            "match_id": str(match_id),
+            "seq": await conversation_high_water(match_id),
+        },
+    )
 
     try:
         while True:
@@ -187,6 +204,55 @@ async def _handle_socket(
                     # Dropping only this socket lets the other device show «печатает…» for text
                     # its own owner is typing, so the indicator must skip every socket of the actor.
                     exclude_user=user_id,
+                )
+
+            elif msg_type == "delivered":
+                # The recipient's device saying it holds these lines: the same door the REST ack
+                # opens, reached from the socket the frame came down. Refused the way every other
+                # write is, and the acknowledgement goes back only to this actor.
+                if await _refusal_reason(match_id, user_id) is not None:
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                    return
+                raw_ids = data.get("message_ids")
+                if not isinstance(raw_ids, list) or not raw_ids:
+                    await manager.send_personal(
+                        websocket, {"type": "error", "message": "delivered needs message_ids."}
+                    )
+                    continue
+                try:
+                    acked = [uuid.UUID(str(item)) for item in raw_ids[:100]]
+                except (TypeError, ValueError):
+                    await manager.send_personal(
+                        websocket, {"type": "error", "message": "Invalid message id."}
+                    )
+                    continue
+                async with AsyncSessionLocal() as session:
+                    service = ChatService(session)
+                    try:
+                        changed = await service.mark_delivered(match_id, user_id, acked)
+                    except NotFoundError:
+                        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                        return
+                if changed:
+                    # The author hears it; the acknowledger's own sockets do not, the rule the read
+                    # receipt already keeps.
+                    await manager.broadcast_to_match(
+                        match_id,
+                        {
+                            "type": "delivered",
+                            "match_id": str(match_id),
+                            "user_id": str(user_id),
+                            "message_ids": changed,
+                        },
+                        exclude_user=user_id,
+                    )
+                await manager.send_personal(
+                    websocket,
+                    {
+                        "type": "delivered_ack",
+                        "match_id": str(match_id),
+                        "delivered": len(changed),
+                    },
                 )
 
             elif msg_type == "read":
@@ -247,12 +313,16 @@ async def _handle_socket(
                         return
                     payload = message_frame(dto)
                 if created:
+                    # This request frames the line; the sweep must wait rather than send the
+                    # peer a second copy of a sentence it is already being handed. If the
+                    # process dies between the mark and the broadcast, the row is still
+                    # pending and the sweep offers it after RETRY_AFTER_SECONDS.
+                    await note_framed(match_id, uuid.UUID(dto["id"]))
                     await manager.broadcast_to_match(match_id, payload)
                 else:
                     # A retry of a send that already landed: the peer has the message, and
                     # the sender is the one still waiting for the answer.
                     await manager.send_personal(websocket, payload)
-
             else:
                 await manager.send_personal(
                     websocket, {"type": "error", "message": f"Unknown message type: {msg_type}"}

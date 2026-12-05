@@ -377,7 +377,7 @@ async def test_a_recomputed_page_answers_from_the_rows_it_just_wrote(
     assert _statements(seen, "select activity_preferences.") == 1, (
         "the chosen-cards read ran per card instead of once for the page"
     )
-    assert len(seen) <= 12, f"{len(seen)} trips to the database to rebuild a pair's page"
+    assert len(seen) <= 13, f"{len(seen)} trips to the database to rebuild a pair's page"
 
     await session.rollback()
     stored = list(

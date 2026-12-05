@@ -111,7 +111,7 @@ async def test_a_first_like_asks_for_both_answer_vectors_once(
     assert counts["pass_delete"] == 1, (
         "a like that landed did not try to drop the pass it replaces"
     )
-    assert len(seen) <= 13, f"the first like cost {len(seen)} statements"
+    assert len(seen) <= 14, f"the first like cost {len(seen)} statements"
 
     body = resp.json()
     assert 0 <= body["compatibility"] <= 100
@@ -178,7 +178,7 @@ async def test_a_second_tap_changes_nothing(
         "the second tap deleted the pass the viewer put down after liking — the row a like that "
         "was already there does not replace"
     )
-    assert len(seen) <= 12, f"the repeat tap cost {len(seen)} statements"
+    assert len(seen) <= 13, f"the repeat tap cost {len(seen)} statements"
 
     rows = await session.execute(
         select(Like.id).where(

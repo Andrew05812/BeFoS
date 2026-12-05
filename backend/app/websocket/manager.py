@@ -83,6 +83,40 @@ class ConnectionManager:
                 logger.warning("WS send failed match=%s", match_id, exc_info=True)
                 self.disconnect(match_id, conn.websocket)
 
+    async def send_to_user(
+        self, user_id: uuid.UUID, payload: dict, *, match_id: uuid.UUID | None = None
+    ) -> int:
+        """Deliver one frame to every socket a person holds here; answer how many it reached.
+
+        The outbox worker has no socket of its own to speak down: it is told a recipient, and this is
+        where that recipient is looked up. A person on a phone and a tablet holds two connections and
+        is owed the frame on both — marking it delivered on one says nothing about the other. Zero is
+        a normal answer, and means only «not here», never «not stored»: the line waits in the database
+        for this person's next sync, which is why delivery does not depend on this call succeeding.
+        """
+        rooms = [match_id] if match_id is not None else list(self._rooms)
+        sent = 0
+        for room_id in rooms:
+            for conn in list(self._rooms.get(room_id, [])):
+                if conn.user_id != user_id:
+                    continue
+                try:
+                    await conn.websocket.send_json(payload)
+                    sent += 1
+                except Exception as exc:  # pragma: no cover - network hiccup
+                    logger.warning("WS send failed match=%s", room_id, exc_info=True)
+                    self.disconnect(room_id, conn.websocket)
+        return sent
+
+    def is_watching(self, match_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        """Whether this process holds a socket of this person in this pair, this instant.
+
+        The queue row is written without asking this question, and must be: a frame is only ever how
+        a waiting socket hears sooner. The question is asked here, by the worker, to choose between a
+        frame now and a row for that person's next sync — never to decide whether to store anything.
+        """
+        return any(conn.user_id == user_id for conn in self._rooms.get(match_id, []))
+
     async def send_personal(self, websocket: WebSocket, payload: dict) -> None:
         try:
             await websocket.send_json(payload)

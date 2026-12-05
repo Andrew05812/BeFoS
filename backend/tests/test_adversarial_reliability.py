@@ -599,6 +599,11 @@ async def test_a_socket_cannot_write_past_its_frame_budget(
         chat_socket(socket, uuid_module.UUID(match_id), token=a["token"])
     )
     assert await _wait_until(lambda: socket.accepted)
+    # Stage 133. The room's own greeting is not this person's budget: the handler states where
+    # the conversation stands as soon as the socket is accepted, before any frame is read. The
+    # two typing frames below are what spend the minute's single slot.
+    assert await _wait_until(lambda: any(f.get("type") == "sync_ready" for f in socket.sent))
+    socket.sent.clear()
     try:
         # The first frame spends the minute's single slot and is answered with silence: a
         # typing signal goes to the peer and is never echoed back to whoever sent it. The

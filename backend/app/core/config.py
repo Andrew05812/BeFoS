@@ -141,6 +141,18 @@ class Settings(BaseSettings):
     # — and five minutes the floor, for the same reading-speed reason as above.
     confirm_code_minutes: int = Field(default=60, alias="CONFIRM_CODE_MINUTES")
 
+    # Stage 133. The push channel is an adapter beside message delivery, never a part of it. This build
+    # ships no provider project and no credential, so ``none`` is the only value and is also the default;
+    # naming one that does not exist here fails at startup instead of shipping a screen that promises an
+    # alert it cannot send. When FCM is configured the adapter's name joins this list and the service.
+    push_transport: str = Field(default="none", alias="PUSH_TRANSPORT")
+    # The outbox is read by every backend process that holds at least one chat socket of a pair. The
+    # loop is the ceiling for a missed NOTIFY, not the normal latency: a committed send wakes it.
+    delivery_worker_enabled: bool = Field(default=True, alias="DELIVERY_WORKER_ENABLED")
+    # Seconds between two outbox sweeps. One sweep is one indexed read over ``message_deliveries`` at
+    # ``status = 'pending'``; it costs the database nothing when nobody is holding a socket.
+    delivery_poll_seconds: float = Field(default=5.0, alias="DELIVERY_POLL_SECONDS")
+
     @field_validator("cors_origins")
     @classmethod
     def _strip(cls, v: str) -> str:
@@ -157,6 +169,29 @@ class Settings(BaseSettings):
                 "guard below gets skipped by a typo."
             )
         return cleaned
+
+    @field_validator("push_transport")
+    @classmethod
+    def _known_push_transport(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if cleaned != "none":
+            raise ValueError(
+                f"PUSH_TRANSPORT={v!r} names no push adapter this build has; expected 'none'. "
+                "No provider is contacted until one is named and implemented."
+            )
+        return cleaned
+
+    @field_validator("delivery_poll_seconds")
+    @classmethod
+    def _poll_is_a_wait(cls, v: float) -> float:
+        # A poll of zero is a spin loop over the database; a poll of hours is indistinguishable from
+        # asking recipients to keep the app open. The bounds say which one this loop is.
+        if not 0.2 <= v <= 60:
+            raise ValueError(
+                f"DELIVERY_POLL_SECONDS={v} is outside 0.2..60. The NOTIFY path carries the common case; "
+                "this interval is the ceiling for a missed signal."
+            )
+        return v
 
     @field_validator("cursor_key_id")
     @classmethod

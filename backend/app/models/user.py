@@ -47,6 +47,13 @@ class User(TimestampMixin, Base):
     )
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Stage 133. When this account last said «yes» to notifications about new messages. Null is «no»,
+    # not «unknown»: a build that ships without a push provider must not read silence as consent, and
+    # a withdrawal clears the stamp rather than writing a second kind of yes. The column exists before
+    # a provider does, so consent has one durable home when the adapter arrives.
+    push_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     __table_args__ = (
         # Login and registration both ask `lower(email) = :value`, because the stored value is

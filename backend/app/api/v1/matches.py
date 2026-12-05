@@ -32,6 +32,7 @@ from app.services.compatibility_service import CompatibilityService
 from app.services.matches_service import MATCHES_SHOWN, MatchesService
 from app.services.pair_profile_service import PairProfileService
 from app.services.chat_service import message_frame
+from app.services.delivery_service import note_framed
 from app.services.recommendation_service import RecommendationService
 from app.websocket.manager import manager
 
@@ -255,6 +256,7 @@ async def select_recommendation(
     service = RecommendationService(session)
     events = await service.mark_selected(match_id, current_user.id, activity_id)
     for event in events:
+        await note_framed(match_id, uuid.UUID(event["id"]))
         await manager.broadcast_to_match(match_id, message_frame(event))
     return None
 
@@ -277,6 +279,7 @@ async def decline_recommendation(
     service = RecommendationService(session)
     events = await service.set_declined(match_id, current_user.id, activity_id, True)
     for event in events:
+        await note_framed(match_id, uuid.UUID(event["id"]))
         await manager.broadcast_to_match(match_id, message_frame(event))
     return None
 
@@ -296,6 +299,7 @@ async def restore_recommendation(
     service = RecommendationService(session)
     events = await service.set_declined(match_id, current_user.id, activity_id, False)
     for event in events:
+        await note_framed(match_id, uuid.UUID(event["id"]))
         await manager.broadcast_to_match(match_id, message_frame(event))
     return None
 
@@ -322,6 +326,7 @@ async def propose_meeting_time(
     service = RecommendationService(session)
     events = await service.propose_time(match_id, current_user.id, activity_id, payload.when)
     for event in events:
+        await note_framed(match_id, uuid.UUID(event["id"]))
         await manager.broadcast_to_match(match_id, message_frame(event))
     return None
 
@@ -344,6 +349,7 @@ async def accept_meeting_time(
     service = RecommendationService(session)
     events = await service.accept_time(match_id, current_user.id, activity_id, payload.when)
     for event in events:
+        await note_framed(match_id, uuid.UUID(event["id"]))
         await manager.broadcast_to_match(match_id, message_frame(event))
     return None
 

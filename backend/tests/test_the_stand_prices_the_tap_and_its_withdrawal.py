@@ -272,7 +272,11 @@ async def test_the_withdrawal_window_carries_its_one_delete_the_lock_and_the_pag
     joined = "\n".join(statements)
     for marker in (
         "delete from likes",
-        "pg_advisory_xact_lock",
+        # The pair lock, as stage 133 keeps it: the two users' rows, taken in id order
+        # (KEY SHARE) and then as the row being written (NO KEY UPDATE) — the same two waits the
+        # hashed advisory key used to cause, on rows a block and an erasure must also queue for.
+        "order by id for key share",
+        "order by id for no key update",
         "from profiles",
         "from photos",
     ):

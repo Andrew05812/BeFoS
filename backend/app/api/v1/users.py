@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.encoders import jsonable_encoder
@@ -12,6 +13,7 @@ from app.auth.deps import get_current_session_id, get_current_user
 from app.core.config import settings
 from app.core.consent import is_current
 from app.core.database import get_session
+from app.core.exceptions import NotFoundError
 from app.models import PHOTO_DISPLAY_ORDER, Photo, User
 from app.repositories.user_repo import UserRepository
 from app.schemas.schemas import (
@@ -19,9 +21,12 @@ from app.schemas.schemas import (
     PhotoOrderUpdate,
     ProfileOut,
     ProfileUpdate,
+    PushConsentIn,
+    PushStateOut,
 )
 from app.services import photo_service
 from app.services.export_service import ExportService
+from app.services import push
 from app.services.profile_service import ProfileService
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -224,6 +229,45 @@ async def reorder_photos(
     service = ProfileService(session)
     await service.reorder_photos(current_user.id, payload.photo_ids)
     return await _owner_answer(session, current_user)
+
+
+@router.get("/me/push", response_model=PushStateOut)
+async def get_push_state(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Whether this deployment can notify this account, and whether the account said yes.
+
+    Read from the account, not from the app's preferences: the answers belong to every device the
+    person signs in on, and a reinstall must not silently flip a consent they gave or took back.
+    """
+    user = await session.get(User, current_user.id)
+    return PushStateOut(**push.state_for(None if user is None else user.push_consent_at))
+
+
+@router.put("/me/push", response_model=PushStateOut)
+async def set_push_state(
+    payload: PushConsentIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Record this account's yes or no to system notifications.
+
+    With no provider, «yes» cannot become a push any more than «no» can withdraw one, so the answer
+    still says `push_unavailable` and `consent` stays false: this build stores the wish (a stamp is
+    a fact) but a screen must not promise an alert that nothing will send. Withdrawing clears the
+    stamp — NULL is «no» — and the service stops asking the provider in the same transaction.
+    """
+    user = await session.get(User, current_user.id)
+    if user is None:
+        raise NotFoundError("User not found.")
+    if payload.enabled:
+        user.push_consent_at = datetime.now(timezone.utc)
+    else:
+        user.push_consent_at = None
+    await session.commit()
+    await session.refresh(user)
+    return PushStateOut(**push.state_for(user.push_consent_at))
 
 
 @router.get("/interests")

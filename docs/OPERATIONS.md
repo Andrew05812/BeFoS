@@ -1042,6 +1042,117 @@ where i.accepted_at is not null and u.is_active and not u.is_deleted;
 текста анкеты в строке нет). Журнал — локальный лог процесса, а не продакшн-хранилище аналитики:
 доли и удержание по нему не считаются, пока события не выгружаются в отдельное хранилище с
 согласием и сроком хранения.
+
+### Доставка сообщений: очередь, работник и как искать недошедшее (стадия 133)
+
+Путь сообщения после `COMMIT` держат три вещи, и ни одна из них не память процесса:
+
+1. **Очередь.** `message_deliveries` — строка на каждое сообщение, чей получатель не автор,
+   пишется в той же транзакции (до коммита). Переживает перезапуск, падение, отказ сокета.
+   `pending` — «не подтверждено», `delivered`/`read` — слова устройства получателя,
+   `cancelled` — строка отозвана. `attempts` растёт на каждый проход, который записал кадр в
+   живой сокет; `retry_count` — каждый повтор отправки с тем же `client_msg_id`;
+   `replay_count` — каждый раз, когда сверка отдала строку снова (поток повторов
+   транспорта, не ошибки доставки).
+2. **Работник** (`app/services/delivery_service.py`, включён при `DELIVERY_WORKER_ENABLED=true`,
+   по умолчанию да). На процессе — отдельная `asyncpg`-связь, держащая `LISTEN befos_delivery`,
+   и цикл-обметка: сначала последние `pending`, потом каждая раз в
+   `DELIVERY_POLL_SECONDS` (по умолчанию 5). Кадр для получателя он строит из `messages` сам,
+   без тела в payload; `NOTIFY` его только будит. Сокет в комнате другого процесса до строки
+   достанет его собственный обмет, — задержка, не потеря. Удачный кадр в сокет помечает
+   `notified_at` и отодвигает обход на `RETRY_AFTER_SECONDS` (20, константа модуля), чтобы
+   будить живой сокет раз в двадцать секунд, а не на каждом пятисекундном тике; ряд не
+   закрывает. Открытие сокета метит уже накопленные `pending`-ряды (`note_connected`): клиент
+   получает их страницей `after_seq`, а не поверх неё, — поэтому `pending` в пробе не значит
+   «потеряно». Перевыкат бэкенда — работник поднимается вместе с жизненным циклом приложения.
+3. **Синхронизация.** Всё, что обметка не успела, получатель догоняет при входе:
+   `GET /matches/{id}/messages?after_seq=<свой next_seq>` и `sync_ready` сокета. Очередь поэтому —
+   ускоритель, а не единственный путь: недоставленное лежит в `messages` и в `message_deliveries.
+
+**Метрики.** `GET /api/v1/health/delivery` (без тела и без идентификаторов, только агрегаты):
+
+```json
+{ "status": "ok",
+  "delivery": { "pending": 2, "delivered": 17, "read": 340, "cancelled": 1,
+                "retried": 0, "reused_client_ids": 0, "replay_deliveries": 0,
+                "oldest_pending_seconds": 12.4, "replays": 0, "replayed_rows": 0 },
+  "worker": { "running": true, "listener": true, "sweeps": 1533,
+              "frames": 2, "notifies": 1, "failures": 0,
+              "last_sweep_at": "ISO-8601", "last_error": null } }
+```
+
+- `pending` — стендовая очередь: клиент офлайн или наш сокет в другом процессе. Это норма, и число
+  растёт, пока его владелец не откроет приложение. Алерт ставится на `oldest_pending_seconds`.
+- `worker.failures` — число неудачных проходов обметки, `worker.last_error` — **класс** последнего; тело и текст не пишутся ни здесь, ни в лог.
+- Отдельного статуса перманентной ошибки очередь не держит: ряд остаётся `pending`, а класс повторяющейся ошибки называется в `worker.last_error` и WARNING-логе.
+- `worker.running=false` при `DELIVERY_WORKER_ENABLED=true` — процесс не поднял цикл: проверьте
+  логи старта и подключение к БД.
+- **Один процесс — одно число.** При нескольких инстансах каждая метрика считает только этот
+  процесс; «всё сходится» между экземплярами не доказывает ничего. БД недоступна — `503`
+  `database_unavailable`, а не `ok`.
+- `listener=false`: `NOTIFY` не доходит — обметка догоняет за `DELIVERY_POLL_SECONDS`.
+  Причина — `delivery listener lost` в WARNING-логе.
+
+**Диагностика «человек не видит сообщение».** Сначала стоит понять, на каком шаге потеря, затем
+трогать. Шаги: (1) автор получил `201`? (2) у строки есть ряд в очереди? (3) ряд закрыт?
+(4) у получателя есть receipt?
+
+```sql
+-- 1. строка автора и её ряд очереди
+select m.id, m.seq, m.sender_id, m.created_at,
+       d.recipient_id, d.status, d.attempts, d.retry_count, d.last_error
+from messages m
+join message_deliveries d on d.message_id = m.id
+where m.id = '<message id>';
+
+-- 2. не подтверждённые ряды пары (получатель долго был офлайн)
+select d.recipient_id, d.status, count(*)
+from message_deliveries d
+join matches mt on mt.id = d.match_id
+where d.match_id = '<match id>' and d.status in ('pending', 'delivered')
+group by 1, 2;
+
+-- 3. старейшее ожидание очереди (то же, что /health/delivery, но для одного ряда)
+select now() - min(created_at) as waiting
+from message_deliveries
+where status = 'pending';
+
+-- 4. «сообщение не дошло»: в messages есть, а в message_deliveries, с которой клиент его видит, нет
+select m.id from messages m
+left join message_deliveries d on d.message_id = m.id
+where m.match_id = '<match id>' and m.is_deleted = false
+  and m.sender_id <> '<reader id>' and d.id is null;
+
+-- 5. задержка сохранение → ack устройства и сохранение → прочтение (по одной паре)
+select percentile_cont(0.50) within group (order by extract(epoch from d.delivered_at - m.created_at)) as p50_ack,
+       percentile_cont(0.95) within group (order by extract(epoch from d.delivered_at - m.created_at)) as p95_ack,
+       percentile_cont(0.50) within group (order by extract(epoch from d.read_at - m.created_at)) as p50_read
+from message_deliveries d
+join messages m on m.id = d.message_id
+where d.match_id = '<match id>' and d.delivered_at is not null;
+```
+
+- Если `d.status = 'pending'` долго и `worker.frames` растёт, а до получателя не доходит — вопрос не к
+  очереди, а к сокету; это прежний путь и он ждёт того же сниффера, что и был.
+- Если `d.status = 'delivered'`/`'read'`, но автор в приложении видит «отправлено», то клиент автора
+  не получил слово: проверьте, что параметр `status` приходит в авторе (только автор!), и
+  что автор не фильтрует собственные кадры `delivered` по `user_id`.
+- `last_error` в ряду оставляет `NULL`: ошибка кадра не привязана к одному получателю и не
+  записывается рядом, чтобы один сбой не выглядел сбоем строки. Класс последнего неудачного
+  прохода называет `worker.last_error`; `ForeignKeyViolationError` там означал бы запись,
+  обогнавшую стирание/блок, — этого класса в замере стадии 133 нет.
+- **Перманентного статуса у ряда нет.** Очередь не помечает сообщение «окончательно упавшим»:
+  ряд остаётся `pending`, его возраст виден в `oldest_pending_seconds`, а класс повторяющейся
+  ошибки — в `worker.last_error`. Так оператор не теряет строку из виду, но и не получает
+  ложного «обработано». Разбор начинается с пунктов 1–3; удалять ряд вручную нельзя.
+- Если строки в пункте 4 есть, это дыра из-за перезапуска старого релинга (до 133): клиент
+  придёт `after_seq`, но без очереди кадр не придёт; строка есть в `after_seq`-окне, и синк её
+  вернёт. Всё равно это повод для миграции осторожно: она заливает очередь для уже писанных строк.
+
+**Чего здесь нет.** Push-канал: `PUSH_TRANSPORT` принимает сейчас только `none`, экран
+`/users/me/push` честно отвечает `push_unavailable`; при FCM конфигурации контракт уже есть
+(`state_for`, `notify` в `app/services/push.py`), но конфигурации нет — молчать об этом в ответе
+поддержки нельзя. Реализованной фоновой доставки push на устройство нет: только сокет и REST.
 - `MAIL_TRANSPORT=outbox` при `ENVIRONMENT=production` — отказ старта, а не предупреждение
   в логе: сервер, который отвечает «код отправлен», и складывает письмо в папку, объявляет
   возможность, которой у него нет. Письма при этом — единственный путь вернуть слово

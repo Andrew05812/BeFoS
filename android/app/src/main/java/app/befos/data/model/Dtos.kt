@@ -737,6 +737,15 @@ data class MessageDto(
     // reads an older server's answers as the sentences they were.
     val kind: String = "text",
     val plan: MessagePlanDto? = null,
+    // Stage 133. This line's place in the conversation, strictly increasing for the pair — the
+    // reconnect cursor the sync asks from. Never a clock: two lines can share a second, and a
+    // device's clock is not the server's. Defaulted, so flight mode or an old server is a build
+    // that has no cursor yet, not one that crashes.
+    val seq: Long = 0,
+    // `sent` | `delivered` | `read`, as the recipient's own device last said, and null on a line
+    // this viewer did not write: the words describe the sender's bubble, not the recipient's.
+    val status: String? = null,
+    @SerialName("delivered_at") val deliveredAt: String? = null,
 )
 
 @Serializable
@@ -748,10 +757,24 @@ data class MessageRequest(
     @SerialName("client_msg_id") val clientMsgId: String? = null,
 )
 
+/** Stage 133. The device's word that it holds these lines; the server answers what that moved. */
+@Serializable
+data class DeliveredRequest(
+    @SerialName("message_ids") val messageIds: List<String>,
+)
+
+@Serializable
+data class DeliveredResultDto(
+    val delivered: Int = 0,
+)
+
 @Serializable
 data class MessagePageDto(
     val messages: List<MessageDto> = emptyList(),
     @SerialName("has_more") val hasMore: Boolean = false,
+    // Stage 133. Where this page stops, as a position to ask the next one from: `after_seq`
+    // on the reconnect read, and the cursor this device keeps for the conversation.
+    @SerialName("next_seq") val nextSeq: Long = 0,
 )
 
 // ---------- Recommendations ----------

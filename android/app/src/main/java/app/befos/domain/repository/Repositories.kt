@@ -53,7 +53,28 @@ sealed interface ChatEvent {
     data object Connected : ChatEvent
     /** Socket dropped; the repository will keep retrying with backoff. */
     data object Disconnected : ChatEvent
+    /**
+     * Stage 133. The room stated where the conversation stands as the socket was accepted, so a
+     * device that reconnects has a cursor to sync from instead of a page it would invent. It is
+     * the same number the REST read reports as `next_seq`.
+     */
+    data class SyncReady(val seq: Long) : ChatEvent
+    /** Stage 133. The partner's device acknowledged these lines; answer the author's own bubbles. */
+    data class Delivered(val messageIds: List<String>) : ChatEvent
 }
+
+/**
+ * Stage 133. What a reconnect sync answered: the lines, and where the window stopped.
+ *
+ * `nextSeq` is the caller's next cursor — the last line's position, or the cursor it asked from
+ * when the window was empty, so there is never a page to ask twice. `hasMore` says the window was
+ * cut short and the next call has more behind it.
+ */
+data class MessageSync(
+    val messages: List<Message>,
+    val nextSeq: Long = 0,
+    val hasMore: Boolean = false,
+)
 
 interface AuthRepository {
     val authState: Flow<StoredAuth?>
@@ -363,6 +384,24 @@ interface ChatRepository {
     suspend fun history(matchId: String, beforeId: String? = null): ApiResult<List<Message>>
     suspend fun send(matchId: String, body: String, clientMsgId: String?): ApiResult<Message>
     suspend fun markRead(matchId: String): ApiResult<Unit>
+
+    /**
+     * Stage 133. What this device missed, from its own last position in the conversation.
+     *
+     * A cursor, not a time: a clock can drift and two lines can share a second, while a `seq` is the
+     * pair's place in order. The answer is ascending from `afterSeq` and safe to repeat — asking again
+     * is what a retry is, and the screen settles it by the id it already holds.
+     */
+    suspend fun sync(matchId: String, afterSeq: Long): ApiResult<MessageSync>
+
+    /**
+     * Stage 133. This device's word that it holds these lines, answered how many that moved.
+     * A repeat moves nothing and is not an error.
+     */
+    suspend fun acknowledgeDelivered(matchId: String, messageIds: List<String>): ApiResult<Int>
+
+    /** Stage 133. The same word over the open socket; false when no socket holds it. */
+    suspend fun acknowledgeOverSocket(matchId: String, messageIds: List<String>): Boolean
 
     /**
      * Take back a line this person typed. Only its own author may end it, and the server answers

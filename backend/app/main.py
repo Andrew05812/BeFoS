@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.observability import RequestContextMiddleware
+from app.services import delivery_service
 from app.websocket.chat_ws import router as ws_router
 
 logger = get_logger(__name__)
@@ -22,8 +23,10 @@ async def lifespan(app: FastAPI):
     setup_logging()
     os.makedirs(settings.upload_dir, exist_ok=True)
     logger.info("BeFoS backend starting (env=%s)", settings.environment)
+    await delivery_service.start()
     yield
     logger.info("BeFoS backend shutting down")
+    await delivery_service.shutdown()
 
 
 def create_app() -> FastAPI:

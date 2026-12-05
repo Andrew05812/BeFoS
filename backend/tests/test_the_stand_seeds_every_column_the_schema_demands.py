@@ -65,7 +65,8 @@ async def _columns_the_schema_demands(session: AsyncSession, tables: list[str]) 
     Read from the live schema rather than from the models, because the mismatch this guard exists
     for is between the seed's text and the table the stand is built to: a Python-side default is
     invisible to a raw INSERT, and an empty `column_default` is exactly what makes a column
-    demanded.
+    demanded. An identity column is the other way a table fills itself, and the seed may leave
+    it out by name.
     """
     rows = (
         await session.execute(
@@ -80,7 +81,23 @@ async def _columns_the_schema_demands(session: AsyncSession, tables: list[str]) 
     demanded: dict[str, set[str]] = {}
     for table, column in rows:
         demanded.setdefault(table, set()).add(column)
-    return demanded
+    # Stage 133. `messages.seq` is BIGINT GENERATED ALWAYS AS IDENTITY: information_schema states an
+    # identity column's NOT NULL, but its position is filled by the sequence at INSERT, never set by
+    # a default expression — `column_default` is null and the statement may omit it. It is read
+    # here as what it is, a column the database fills by itself, so the seed stays silent about it.
+    identity = (
+        await session.execute(
+            text(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = ANY(:tables) "
+                "  AND is_identity = 'YES' AND is_nullable = 'NO'"
+            ),
+            {"tables": tables},
+        )
+    ).all()
+    for table, column in identity:
+        demanded.get(table, set()).discard(column)
+    return {table: columns for table, columns in demanded.items() if columns}
 
 
 def _unnamed(demanded: dict[str, set[str]], written: dict[str, set[str]]) -> dict[str, set[str]]:

@@ -80,6 +80,7 @@ import app.befos.core.network.CHAT_CLOSED
 import app.befos.core.network.CHAT_CLOSED_DETAIL
 import app.befos.domain.model.Message
 import app.befos.domain.model.MessageKinds
+import app.befos.domain.model.MessageStatus
 import app.befos.presentation.common.ReportDialog
 import app.befos.presentation.common.PLAN_PAST_WORD
 import app.befos.presentation.common.planMomentPassed
@@ -271,6 +272,17 @@ fun ChatScreen(
             // A gap the reconnect could not read is named over the thread instead of left
             // invisible behind a pill that says the link is back. It stays until the read
             // itself answers: a bubble arriving live does not close the page still missing.
+            // The link is back and the room is handing over what was written while the screen was
+            // away. That read can take a page or two; until it ends the thread is not yet
+            // complete, so the person is told the gap is being filled rather than left to think the
+            // silence was the whole conversation.
+            if (state.syncing) {
+                InlineNotice(
+                    text = "Догоняем переписку…",
+                    modifier = Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.xs),
+                )
+            }
+
             if (state.messages.isNotEmpty() && state.historyError != null) {
                 InlineNotice(
                     text = state.historyError!! + " Часть сообщений за паузу могла не показаться.",
@@ -360,8 +372,19 @@ fun ChatScreen(
                                     MessageBubble(
                                         body = message.body,
                                         isOwn = message.isOwn,
-                                        footer = if (message.isOwn && message.isRead) {
-                                            "прочитано"
+                                        footer = if (message.isOwn) {
+                                            // Stage 133. The footer repeats what the server can
+                                            // vouch for about this bubble: a stored line is
+                                            // «отправлено», the partner's own device holding it is
+                                            // «доставлено», and the chat opened over it is «прочитано».
+                                            when (message.status) {
+                                                MessageStatus.READ -> "прочитано"
+                                                MessageStatus.DELIVERED -> "доставлено"
+                                                MessageStatus.SENT -> "отправлено"
+                                                // A line a server that predates the queue answered: its
+                                                // own receipt flag is the only word there is.
+                                                null -> if (message.isRead) "прочитано" else formatTime(message.createdAt)
+                                            }
                                         } else {
                                             formatTime(message.createdAt)
                                         },

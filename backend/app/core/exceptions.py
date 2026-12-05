@@ -78,6 +78,17 @@ class BrokenPageLinkError(ValidationError):
     code = "broken_page_link"
 
 
+class PushUnavailableError(ConflictError):
+    """Consent was asked for on a deployment that has no provider to receive it.
+
+    A conflict, not a validation error: the request is well-formed and will succeed on a
+    deployment with an adapter. The code is what the screen prints as the reason.
+    """
+
+    code = "push_unavailable"
+    message = "Push notifications are not available on this deployment."
+
+
 class RateLimitedError(AppError):
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
     code = "rate_limited"

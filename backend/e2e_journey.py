@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -1003,6 +1004,147 @@ def agreed_hour_reaches_the_chat(match_id: str, tok_a: str, tok_b: str, activity
         check(False, "the pair's agreement is said in their conversation", f"{type(exc).__name__}: {exc}")
 
 
+def restart_backend() -> bool:
+    """Stop and start the process the walk is talking to, if it was told how.
+
+    A committed line must outlive the process that wrote it: this kill is the only honest way to
+    show that what a peer later reads comes from PostgreSQL and not from a worker's memory. The
+    command is the operator's (``E2E_RESTART_CMD``), because how a stack restarts is its own — a
+    compose file, a service manager, a shell script. Unset means the step is named as not run.
+    """
+    command = os.environ.get("E2E_RESTART_CMD", "").strip()
+    if not command:
+        print("[SKIP] 133: backend restart — E2E_RESTART_CMD is not set")
+        return False
+    done = subprocess.run(command, shell=True, capture_output=True, text=True)
+    if done.returncode != 0:
+        check(False, "133: the backend stops and starts again",
+              (done.stderr or done.stdout).strip()[:200])
+        return False
+    for _ in range(120):
+        try:
+            probe = httpx.get(f"{BASE}/health", timeout=2.0)
+            if probe.status_code == 200:
+                check(True, "133: the backend stops and starts again")
+                return True
+        except httpx.HTTPError:
+            pass
+        time.sleep(1.0)
+    check(False, "133: the backend stops and starts again", "no health answer after 120 s")
+    return False
+
+
+def delivery_journey(c: httpx.Client, ha: dict, hb: dict, match_id: str, stamp: str) -> None:
+    """Stage 133: a stored line is owed to its recipient until that device says it holds it.
+
+    The walk sends while the peer has no socket in the room, restarts the process that stored it,
+    and then asks from the peer's own older cursor. The cursor and the statuses are the product's
+    words for what happened; the walk is allowed to know nothing else.
+    """
+    path = f"{BASE}/matches/{match_id}/messages"
+    client_id = f"e2e-133-{stamp}"
+    # B's own older position, taken before A writes: the point is that a line arriving while the
+    # app was closed is still carried by this cursor when the peer comes back, not a page read
+    # afterwards that would naturally contain it.
+    before = c.get(path, headers=hb, params={"limit": 100}).json()
+    cursor = before["next_seq"]
+    sent = c.post(path, headers=ha,
+                  json={"body": "133: пока тебя не было", "client_msg_id": client_id})
+    check(sent.status_code == 201, "133: a line is stored under the sender's own name",
+          str(sent.status_code))
+    line = sent.json() if sent.status_code == 201 else {}
+    check(line.get("status") == "sent" and line.get("delivered_at") is None
+          and line.get("seq", 0) > 0,
+          "133: storage alone is not delivery — the sender's word is sent, and a position exists",
+          f"status={line.get('status')} seq={line.get('seq')}")
+    message_id = line.get("id")
+    seq = line.get("seq", -1)
+
+    retry = c.post(path, headers=ha,
+                   json={"body": "133: пока тебя не было", "client_msg_id": client_id})
+    check(retry.status_code == 200 and retry.json().get("id") == message_id
+          and retry.json().get("seq") == seq,
+          "133: the retry answers the stored line, not a second one",
+          f"{retry.status_code} {retry.json().get('id')}")
+
+    changed = c.post(path, headers=ha,
+                     json={"body": "133: другие слова", "client_msg_id": client_id})
+    check(changed.status_code == 409,
+          "133: the same name under different words is refused", str(changed.status_code))
+
+    # The page from B's own older position: what a client asks for after its socket comes back.
+    missed = c.get(path, headers=hb, params={"after_seq": cursor, "limit": 100}).json()
+    got = [m for m in missed["messages"] if m["id"] == message_id]
+    check(bool(got) and missed["next_seq"] >= seq,
+          "133: the peer's cursor carries the line that arrived while the app was closed",
+          f"cursor={cursor} next={missed['next_seq']}")
+
+    replay = c.get(path, headers=hb, params={"after_seq": missed["next_seq"], "limit": 100}).json()
+    check(replay["messages"] == [] and replay["next_seq"] == missed["next_seq"],
+          "133: the same sync repeated re-reads nothing", f"{len(replay['messages'])} lines")
+
+    # Sync delivered it to the device; opening the page is the person reading it. Only this
+    # second read writes the receipt.
+    opened = c.get(path, headers=hb, params={"limit": 100})
+    check(opened.status_code == 200,
+        "133: the peer opens the page the sync brought home", str(opened.status_code))
+
+    # Opening the page is reading it: the author's next view says read, with the instant the
+    # recipient's device was answered.
+    author = c.get(path, headers=ha,
+                   params={"after_seq": max(seq - 1, 0), "limit": 100}).json()
+    state = next((m for m in author["messages"] if m["id"] == message_id), None)
+    check(state is not None and state["status"] == "read" and state["delivered_at"],
+          "133: the sender's word moves sent -> read only on the reader's own page",
+          f"{None if state is None else state.get('status')}")
+
+    # A fresh line, so the ack itself can be seen moving; a repeat of the same ack moves nothing.
+    second = c.post(path, headers=ha,
+                    json={"body": "133: второй", "client_msg_id": client_id + "-b"})
+    check(second.status_code == 201, "133: a second line is stored", str(second.status_code))
+    second_id = second.json()["id"] if second.status_code == 201 else str(uuid.uuid4())
+    ack_url = f"{BASE}/matches/{match_id}/messages/delivered"
+    ack_one = c.post(ack_url, headers=hb, json={"message_ids": [second_id]})
+    ack_two = c.post(ack_url, headers=hb, json={"message_ids": [second_id]})
+    check(ack_one.status_code == 200 and ack_one.json().get("delivered") == 1,
+          "133: the recipient's device can say it holds the line", ack_one.text[:120])
+    check(ack_two.status_code == 200 and ack_two.json().get("delivered") == 0,
+          "133: the same word said twice moves nothing the second time", ack_two.text[:120])
+    author_two = c.get(path, headers=ha,
+                       params={"after_seq": max(second.json().get("seq", 0) - 1, 0),
+                               "limit": 100}).json()
+    state_two = next((m for m in author_two["messages"] if m["id"] == second_id), None)
+    check(state_two is not None and state_two["status"] == "delivered",
+          "133: the sender's bubble says delivered, not read, after the ack alone",
+          f"{None if state_two is None else state_two.get('status')}")
+
+    own = c.post(ack_url, headers=ha, json={"message_ids": [second_id]})
+    check(own.status_code == 200 and own.json().get("delivered") == 0,
+          "133: an author cannot confirm their own line", own.text[:120])
+
+    health = c.get(f"{BASE}/health/delivery")
+    aggregate = health.json().get("delivery") if health.status_code == 200 else None
+    check(isinstance(aggregate, dict) and "pending" in aggregate,
+          "133: delivery state is aggregate", health.text[:120])
+    body_text = health.text
+    check(client_id not in body_text and "133:" not in body_text,
+          "133: the health answer carries no message text or client id", body_text[:80])
+
+    if restart_backend():
+        survivor = c.get(path, headers=ha,
+                        params={"after_seq": max(seq - 1, 0), "limit": 100})
+        check(survivor.status_code == 200
+              and any(m["id"] == message_id for m in survivor.json()["messages"]),
+              "133: a committed line survives the process that wrote it",
+              str(survivor.status_code))
+        after = c.get(path, headers=hb, params={"after_seq": cursor, "limit": 100}).json()
+        check(any(m["id"] == message_id for m in after["messages"]),
+              "133: the peer's cursor still finds it after the restart", f"{len(after['messages'])}")
+        worker = c.get(f"{BASE}/health/delivery").json()
+        check("worker" in worker and worker["worker"].get("sweeps") is not None,
+              "133: the restarted worker reads its own queue", str(worker)[:120])
+
+
 def _grant_moderator(user_id: str) -> str:
     """Run the operator's own promotion step, on the container this journey is already talking to.
 
@@ -1014,11 +1156,19 @@ def _grant_moderator(user_id: str) -> str:
     """
     if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", user_id):
         return "refused: not a user id"
-    done = subprocess.run(
-        ["docker", "exec", "befos_postgres", "psql", "-U", "befos", "-d", "befos", "-tA",
-         "-c", f"UPDATE users SET is_moderator = true WHERE id = '{user_id}'"],
-        capture_output=True, text=True, timeout=30,
-    )
+    sql = f"UPDATE users SET is_moderator = true WHERE id = '{user_id}'"
+    # The compose stand reaches its database through the container. A stand whose PostgreSQL is a
+    # local process (the Windows cluster this repository is measured on) names its own client in
+    # E2E_PSQL_CMD instead: `psql -h 127.0.0.1 -p 5433 -U postgres -d befos_e2e`, with PGPASSWORD.
+    local_client = os.environ.get("E2E_PSQL_CMD", "").strip()
+    if local_client:
+        command = [*shlex.split(local_client), "-tA", "-c", sql]
+    else:
+        command = [
+            "docker", "exec", "befos_postgres", "psql", "-U", "befos", "-d", "befos", "-tA",
+            "-c", sql,
+        ]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=30)
     return (done.stdout + done.stderr).strip()
 
 
@@ -1997,6 +2147,8 @@ def main() -> int:
     # new with stage 111, and what it promises is not a row moving but a row leaving: only a second
     # open screen can show that the words went with it.
     a_typed_line_is_taken_back(match_id, uid_a, uid_b, tok_a, tok_b, c)
+    # 11d. a line that arrives while the peer's app is closed: storage, cursor, statuses, ack.
+    delivery_journey(c, ha, hb, match_id, stamp)
     stranger_map = c.get(f"{BASE}/matches/{match_id}/universe",
                          headers={"Authorization": f"Bearer {tok_c}"}).status_code
     check(stranger_map == 404, "the map is not open to a stranger", str(stranger_map))
