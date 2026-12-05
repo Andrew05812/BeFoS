@@ -238,8 +238,12 @@ async def test_deleting_an_account_does_not_read_the_interests_it_drops(client: 
     # mark, the invitations it minted, and the id it left inside an invitation it accepted (the
     # last is an UPDATE, and `accepted_at` stays). The ceiling is a trip count, not a budget of
     # meaning: it moves only with a statement the erasure itself gained, never with a loop that
-    # grew.
-    assert len(seen) <= 24, f"{len(seen)} trips to erase an account"
+    # grew. Stage 133 added four that keep the erasure in order: the peers its pair, like and pass
+    # edges name are each read once from committed rows, and then this account and those peers are
+    # held together in one statement at NO KEY UPDATE before anything the pair owns is touched.
+    # That is the order every pair writer shares, so two erasures cannot close a cycle on each
+    # other's rows: the three reads replace a single account lock, not an optimisation.
+    assert len(seen) <= 29, f"{len(seen)} trips to erase an account"
 
 
 async def test_the_stored_set_is_the_answered_set(client: AsyncClient, session) -> None:

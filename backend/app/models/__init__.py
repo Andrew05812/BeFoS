@@ -24,7 +24,7 @@ from app.models.test import (
     TestResult,
 )
 from app.models.social import Block, Like, Match, Pass, Report, ReportReview
-from app.models.chat import Message, MessageRead
+from app.models.chat import Message, MessageDelivery, MessageRead
 from app.models.discovery import DiscoveryQueue
 from app.models.activity import Activity, ActivityPreference, Recommendation
 from app.models.plan import SharedPlan, SharedPlanMember
@@ -59,6 +59,7 @@ __all__ = [
     "Report",
     "ReportReview",
     "Message",
+    "MessageDelivery",
     "MessageRead",
     "DiscoveryQueue",
     "Activity",

@@ -8,6 +8,8 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal, checkout_connection
 from app.core.logging import get_logger
 from app.core.rate_limit import probe_rate_limit_dependency
+from app.repositories.chat_repo import ChatRepository
+from app.services.delivery_service import worker_state
 
 router = APIRouter(tags=["health"])
 logger = get_logger("health")
@@ -46,3 +48,42 @@ async def health_db():
     finally:
         await session.close()
     return {"status": "ok", "database": "connected"}
+
+@router.get("/health/delivery")
+async def health_delivery() -> dict:
+    """The delivery channel's own health: queue aggregates, and this process's worker.
+
+    Two questions, answered apart on purpose. The database part is the queue at large and is what an
+    alert should watch — rows pending, the age of the oldest, replays. The worker part is what *this*
+    process is doing, and with more than one backend instance it is a sample, not a global truth: each
+    process frames only to the sockets it holds. So `delivery` carries the aggregates and `worker` carries
+    this process's counters, and neither contains a person, a body or a recipient.
+
+    The queue part is read unauthenticated like the other probes, so it must stay aggregate: no ids, no
+    bodies, no per-user anything. If the database cannot be read, the whole answer is 503 — a probe that
+    claims health while its queue is unreadable is worse than no probe.
+    """
+    session = AsyncSessionLocal()
+    try:
+        await checkout_connection(session)
+        metrics = await ChatRepository(session).delivery_metrics()
+    except Exception:
+        logger.exception("delivery probe failed")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "degraded", "database": "unavailable"},
+        )
+    finally:
+        await session.close()
+    worker = {
+        "running": worker_state["running"],
+        "listener": worker_state["listener"],
+        "sweeps": worker_state["sweeps"],
+        "frames": worker_state["frames"],
+        "notifies": worker_state["notifies"],
+        "failures": worker_state["failures"],
+        "last_sweep_at": worker_state["last_sweep_at"],
+        # A class name, never an exception message: the same rule the queue row keeps.
+        "last_error": worker_state["last_error"],
+    }
+    return {"status": "ok", "delivery": metrics, "worker": worker}

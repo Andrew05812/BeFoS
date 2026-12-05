@@ -742,6 +742,15 @@ class MessageOut(BaseModel):
     # text because a client groups bubbles by author, and a plan line has an actor but no author.
     kind: str = "text"
     plan: MessagePlan | None = None
+    # Stage 133. The conversation's own, strictly increasing position for this line: the reconnect
+    # cursor, not a clock. Defaulted so an older build's row still validates; never defaulted on
+    # the server's side, where the column is NOT NULL.
+    seq: int = 0
+    # `sent` | `delivered` | `read`, as the recipient's own device last said. A frame handed to a
+    # socket does not move it. Null on a line the viewer did not write: that line's delivery word is
+    # about the viewer, and an author's bubble is the only place this status is drawn.
+    status: str | None = None
+    delivered_at: datetime | None = None
 
 
 class MessageIn(BaseModel):
@@ -758,6 +767,36 @@ class MessageIn(BaseModel):
 class MessagePage(BaseModel):
     messages: list[MessageOut]
     has_more: bool
+    # Stage 133. The position the next reconnect should ask from: the last line of this page, or
+    # the cursor the caller already held when the page was empty, so a walk forward never skips a
+    # line that commits between two calls.
+    next_seq: int = 0
+
+
+class MessageDeliveredIn(BaseModel):
+    """The ids one device acknowledges holding. A batch, because a reconnect returns many."""
+
+    message_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+
+
+class PushConsentIn(BaseModel):
+    enabled: bool
+
+
+class PushStateOut(BaseModel):
+    """What the push channel is, never what it was hoped to be.
+
+    A deployment with no provider stays ``push_unavailable``, ``available`` is false, and
+    ``consent`` is false whatever an old build wrote on the account: there is nothing to send, so
+    nothing to consent to. A screen may draw this; it must not say an alert was delivered.
+    """
+
+    available: bool
+    state: str
+    provider: str | None = None
+    consent: bool = False
+    consent_at: datetime | None = None
+    reason: str | None = None
 
 
 # ---------- Activities / Recommendations ----------

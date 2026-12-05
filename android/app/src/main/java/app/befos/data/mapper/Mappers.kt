@@ -53,6 +53,7 @@ import app.befos.domain.model.Interest
 import app.befos.domain.model.MatchSummary
 import app.befos.domain.model.Message
 import app.befos.domain.model.MessagePlan
+import app.befos.domain.model.MessageStatus
 import app.befos.domain.model.OnboardingData
 import app.befos.domain.model.Option
 import app.befos.domain.model.OutgoingLike
@@ -346,6 +347,9 @@ fun MessageDto.toDomain() = Message(
     isRead = isRead,
     isOwn = isOwn,
     kind = kind,
+    seq = seq,
+    status = MessageStatus.of(status),
+    deliveredAt = deliveredAt,
     plan = plan?.let {
         MessagePlan(
             activityId = it.activityId,

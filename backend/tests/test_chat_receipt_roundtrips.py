@@ -113,8 +113,12 @@ async def test_opening_a_chat_with_a_backlog_writes_the_receipt_in_one_statement
     )
     assert "insert into message_reads" in receipt[0], receipt[0]
     # Six, not the seven this file used to allow: stage 50 folded the receipt flag into the text of
-    # the page read, so opening a chat no longer sends a query of its own to `message_reads`.
-    assert len(seen) <= 6, f"{len(seen)} trips to open a chat and mark its backlog"
+    # the page read, so opening a chat no longer sends a query of its own to `message_reads`. One more
+    # came with the page's own boundary receipt in Stage 133, which rides on the page readrich, and one
+    # with the pair lock's two locks (KEY SHARE for a read, NO KEY UPDATE serialised against an erasure)
+    # and the stamp of the page's lines as held: eight statements for a page of any length, none of
+    # which grows with it.
+    assert len(seen) <= 8, f"{len(seen)} trips to open a chat and mark its backlog"
 
     # Same answer as the two-statement shape: every message the reader did not write is now read.
     unread = (
@@ -148,7 +152,10 @@ async def test_the_explicit_read_call_marks_with_one_statement(client: AsyncClie
     assert len(receipt) == 1, (
         f"the receipt took {len(receipt)} statements: {receipt}"
     )
-    assert len(seen) <= 5, f"{len(seen)} trips to mark one chat read"
+    # Three more than the five stage 50 left, all Stage 133: the pair lock meets the people's rows
+    # twice (KEY SHARE, then NO KEY UPDATE serialised against an erasure), and the receipt now
+    # stamps the line as delivered. Its cost is still fixed-size.
+    assert len(seen) <= 8, f"{len(seen)} trips to mark one chat read"
 
 
 async def test_the_second_open_reports_nothing_marked_and_writes_no_second_receipt(

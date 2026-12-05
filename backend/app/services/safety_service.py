@@ -164,6 +164,12 @@ class SafetyService:
         user = await self.users.get_by_id(user_id)
         if user is None:
             raise NotFoundError("User not found.")
+        # Stage 133. Every pair write touches this person's row through its foreign keys, so holding
+        # it first is what makes the erasure and a partner's like or send take turns on one row in one
+        # order: a pair that committed before this waits nowhere, a pair that starts after it waits
+        # here. Before the lock, the like's FK check took the row first and this UPDATE queued behind
+        # it, and the like then waited for the pair lock this erasure holds — a cycle (deadlock).
+        await self.social.lock_erasure(user_id)
         profile = await self.users.get_profile_for_write(user_id)
         if profile is not None:
             profile.name = "Deleted User"

@@ -583,6 +583,26 @@ data class SessionsPage(
 )
 
 /**
+ * Stage 133. What the recipient's device has said about an authored line, for its author.
+ *
+ * These are claims about the other phone, not about the socket: «доставлено» is written only when
+ * that device acknowledges holding the line, and «прочитано» only when the chat was opened over
+ * it. A frame that left this server says neither.
+ */
+enum class MessageStatus {
+    SENT, DELIVERED, READ;
+
+    companion object {
+        fun of(wire: String?): MessageStatus? = when (wire) {
+            "sent" -> SENT
+            "delivered" -> DELIVERED
+            "read" -> READ
+            else -> null
+        }
+    }
+}
+
+/**
  * The kinds a conversation line arrives with.
  *
  * `text` is a sentence somebody typed; the rest are what the pair's plan wrote into the thread, one
@@ -634,6 +654,20 @@ data class Message(
     val isOwn: Boolean,
     val kind: String = MessageKinds.TEXT,
     val plan: MessagePlan? = null,
+    /**
+     * Stage 133. This line's place in the conversation, strictly increasing for the pair — the
+     * cursor the reconnect sync asks from. 0 for a line a server that predates the position
+     * answered, which a device treats as «no cursor yet».
+     */
+    val seq: Long = 0,
+    /**
+     * What the recipient's own device has said about this line, for the author: «доставлено» once
+     * it holds the text, «прочитано» once the chat was opened over it. Null on a partner's line,
+     * because the words describe the author's hope and only the author has one.
+     */
+    val status: MessageStatus? = null,
+    /** When the recipient's device acknowledged holding the line — the instant under «доставлено». */
+    val deliveredAt: String? = null,
 ) {
     /** A line the pair's agreement produced, as opposed to a sentence somebody typed. */
     val isPlanEvent: Boolean get() = kind != MessageKinds.TEXT

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.befos.core.network.ApiResult
 import app.befos.domain.model.Message
+import app.befos.domain.model.MessageStatus
 import app.befos.domain.repository.ChatEvent
 import app.befos.domain.repository.ChatRepository
 import app.befos.domain.repository.MatchRepository
@@ -26,6 +27,8 @@ data class ChatUiState(
     val otherTyping: Boolean = false,
     val otherOnline: Boolean = false,
     val connected: Boolean = false,
+    /** Stage 133. The socket is back and this screen is reading what it missed. */
+    val syncing: Boolean = false,
     val partnerName: String? = null,
     /**
      * Who the thread is with, taken from the same read that brings the name. A complaint has to name
@@ -138,7 +141,9 @@ class ChatViewModel(
                     it.copy(
                         loading = false,
                         gone = false,
-                        messages = result.data.sortedBy { m -> m.createdAt },
+                        // The server's position first; a server that predates it leaves every seq
+                        // at 0 ('the page is the order'), as does the first line until it is answered.
+                        messages = result.data.sortedWith(inOrder),
                         historyError = null,
                     )
                 }
@@ -167,21 +172,49 @@ class ChatViewModel(
         socketJob = viewModelScope.launch {
             chatRepository.socket(matchId).collect { event ->
                 when (event) {
-                    is ChatEvent.IncomingMessage -> upsert(event.message)
+                    is ChatEvent.IncomingMessage -> {
+                        upsert(event.message)
+                        // Stage 133. The phone screens this thread right now, so the line is held:
+                        // the word goes back on the socket, and the sender's bubble moves off
+                        // «отправлено» without the reader opening a chat they are already looking at.
+                        if (!event.message.isOwn) {
+                            val ids = listOf(event.message.id)
+                            if (!chatRepository.acknowledgeOverSocket(matchId, ids)) {
+                                chatRepository.acknowledgeDelivered(matchId, ids)
+                            }
+                        }
+                    }
+                    // Stage 133. The pair's devices answered for these lines: the author's own
+                    // bubbles carry «доставлено» from the ids they hold, never from a timestamp.
+                    is ChatEvent.Delivered -> markDelivered(event.messageIds)
+                    // Stage 133. The greeting is the connection — and, on a reconnect, the position the
+                    // room states. Nothing here is drawn; what it changes is which read follows it. A
+                    // dial that never answered a greeting, or a socket that went quiet unbroken,
+                    // reaches the screen as Connected alone: it can close that, and it cannot open a
+                    // gap, because a flag without a position is not one to read from.
+                    is ChatEvent.SyncReady -> {
+                        val wasDown = socketWasDown
+                        socketWasDown = false
+                        _uiState.update { it.copy(connected = true, socketReason = null) }
+                        if (wasDown) {
+                            // Where this screen stopped, not where the room now stands: a greeting
+                            // is the server's high-water mark, and asking from it would skip every
+                            // line written while the socket was down.
+                            val knownThrough = _uiState.value.messages.maxOfOrNull { it.seq } ?: 0L
+                            fillGap(knownThrough)
+                        }
+                        loadPartner()
+                    }
                     is ChatEvent.Typing -> _uiState.update { it.copy(otherTyping = event.typing) }
                     is ChatEvent.Read -> _uiState.update { st ->
                         st.copy(messages = st.messages.map { if (it.isOwn) it.copy(isRead = true) else it })
                     }
                     is ChatEvent.Recalled -> drop(event.messageId)
                     is ChatEvent.Presence -> _uiState.update { it.copy(otherOnline = event.online) }
-                    is ChatEvent.Connected -> {
-                        _uiState.update { it.copy(connected = true, socketReason = null) }
-                        if (socketWasDown) {
-                            socketWasDown = false
-                            fillGap()
-                        }
-                        loadPartner()
-                    }
+                    // A socket that opened says `sync_ready` first, and Connected says nothing a
+                    // greeting does not: the greeting is the connection, and the drop is reported
+                    // by `Disconnected` alone, so no bubble claims a link on a bare flag.
+                    is ChatEvent.Connected -> Unit
                     is ChatEvent.Disconnected -> {
                         // The connection lives in a StateFlow, which re-states its current value to
                         // every new collector, so the first frame of a screen can be `Disconnected`
@@ -202,46 +235,135 @@ class ChatViewModel(
     }
 
     /**
-     * What arrived while the socket was down exists only in the database, so the gap is
-     * filled from the newest page instead of being guessed at. The first `Connected` of a
-     * screen is not a gap: the history load that came with it is the same read.
+     * What arrived while the socket was down exists only in the database, so the gap is filled from
+     * the conversation's own position instead of being guessed at.
+     *
+     * `cursor` is the newest `seq` this screen holds: everything above it was written while the
+     * socket was down, so asking from it cannot step over a line the socket will never repeat. The
+     * greeting (`SyncReady`) is the connection, not the cursor — its number is where the room now
+     * stands, which may be many lines past this device. The first connection of a screen is not a
+     * gap — its history load is the same read — so only a socket that comes back after dropping
+     * calls this.
+     *
+     * A cursor can be 0 against a server that predates the position, or on the first open of an empty
+     * thread: the read then answers the newest window, and the merge below settles it by id (a line the
+     * screen already has is not drawn twice), so nothing is guessed either way.
      */
-    private fun fillGap() {
+    private fun fillGap(cursor: Long) {
         viewModelScope.launch {
-            when (val result = chatRepository.history(matchId)) {
-                is ApiResult.Success -> _uiState.update { state ->
-                    val known = state.messages.mapTo(HashSet()) { it.id }
-                    val fresh = result.data.filterNot { it.id in known }
-                    if (fresh.isEmpty()) state.copy(gone = false, historyError = null)
-                    else state.copy(
-                        messages = (state.messages + fresh).sortedBy { it.createdAt },
-                        otherTyping = false,
-                        historyError = null,
-                        gone = false,
-                    )
+            val known = _uiState.value.messages.mapTo(HashSet()) { it.id }
+            var next = cursor
+            var fetched = 0
+            _uiState.update { it.copy(syncing = true) }
+            try {
+                while (true) {
+                    val page = when (val result = chatRepository.sync(matchId, next)) {
+                        is ApiResult.Error -> {
+                            // The status pill has just said the link is back, so a page that did not come
+                            // through it cannot go unmentioned: the gap stays real until the read answers,
+                            // and naming it is what gives the retry something to act on. A page the pair
+                            // refuses outright is not a gap the next read closes.
+                            _uiState.update {
+                                it.copy(
+                                    historyError = result.message,
+                                    gone = it.gone || isEndOfThread(result.code),
+                                )
+                            }
+                            return@launch
+                        }
+                        is ApiResult.Success -> {
+                            fetched += result.data.messages.count { it.id !in known }
+                            known += result.data.messages.map { it.id }
+                            _uiState.update {
+                                it.copy(messages = merge(it.messages, result.data.messages),
+                                    otherTyping = false, historyError = null, gone = false)
+                            }
+                            result.data
+                        }
+                    }
+                    if (page.messages.isEmpty()) break
+                    if (!page.hasMore || page.nextSeq <= next) break
+                    next = page.nextSeq
                 }
-                // The status pill has just said the link is back, so a page that did not come
-                // through it cannot go unmentioned: the gap stays real until the read answers,
-                // and naming it is what gives the retry something to act on. A page the pair
-                // refuses outright is not a gap the next read closes.
-                is ApiResult.Error -> _uiState.update {
-                    it.copy(
-                        historyError = result.message,
-                        gone = it.gone || isEndOfThread(result.code),
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(syncing = false) }
             }
+            if (fetched == 0) _uiState.update { it.copy(historyError = null) }
         }
     }
+
+    /**
+     * The thread with a fresh window folded in, by id: a line the screen already holds keeps the words
+     * that describe it unless the window is newer, and a line it does not hold is added.
+     *
+     * A re-read of the same window therefore draws nothing a second time, and the speaker's blocks
+     * close as a window that begins mid-conversation begins around a sentence rather than a change
+     * of speaker.
+     */
+    private fun merge(held: List<Message>, window: List<Message>): List<Message> {
+        if (window.isEmpty()) return held
+        val byId = LinkedHashMap<String, Message>(held.size + window.size)
+        for (line in held) byId[line.id] = line
+        for (line in window) {
+            val old = byId[line.id]
+            // An older copy of a line never replaces a newer word about it: a status can only move
+            // forward, and a reopened window may carry the line as it stood before the acknowledgement.
+            byId[line.id] = when {
+                old == null -> line
+                statusRank(line) < statusRank(old) && !line.isRead -> old
+                line.isRead && !old.isRead -> line
+                else -> old
+            }
+        }
+        val ordered = byId.values.toList()
+        return ordered.sortedWith(inOrder)
+    }
+
+    /**
+     * Where a line sits in the conversation. The server's position when it named one — a socket
+     * frame that predates stage 133, or the local echo of a send before its answer, leaves `seq` at 0,
+     * and such a line is ordered by the clock it was stamped with instead of being drawn first.
+     */
+    private val inOrder: Comparator<Message> = compareBy<Message>(
+        { if (it.seq > 0) it.seq else Long.MAX_VALUE },
+        { it.createdAt },
+        { it.id },
+    )
+
+    private fun statusRank(line: Message): Int = when (line.status) {
+        MessageStatus.READ -> 3
+        MessageStatus.DELIVERED -> 2
+        MessageStatus.SENT -> 1
+        null -> if (line.isRead) 3 else 0
+    }
+
 
     private fun upsert(message: Message) {
         _uiState.update { state ->
             if (state.messages.any { it.id == message.id }) return@update state
-            val next = (state.messages + message).sortedBy { it.createdAt }
+            val next = merge(state.messages, listOf(message))
             state.copy(messages = next, otherTyping = false)
         }
         if (!message.isOwn) {
             viewModelScope.launch { chatRepository.markRead(matchId) }
+        }
+    }
+
+    /** Replaces the state of the author's own bubbles with what the partner's device has said. */
+    private fun markDelivered(messageIds: Collection<String>) {
+        val ids = messageIds.toHashSet()
+        if (ids.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(
+                messages = state.messages.map { line ->
+                    when {
+                        line.id in ids && line.isOwn && line.status != MessageStatus.READ ->
+                            line.copy(status = MessageStatus.DELIVERED)
+                        line.id in ids && line.isOwn -> line.copy(isRead = true, status = MessageStatus.READ)
+                        else -> line
+                    }
+                }
+            )
         }
     }
 

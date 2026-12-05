@@ -17,6 +17,7 @@ from app.schemas.schemas import (
     PlanPersonalNoteIn,
 )
 from app.services.chat_service import message_frame
+from app.services.delivery_service import note_framed
 from app.services.plan_service import PlanService
 from app.websocket.manager import manager
 
@@ -32,6 +33,7 @@ async def _broadcast(match_id: uuid.UUID, events: list[dict]) -> None:
     what makes a card in the chat tappable into the arrangement it records.
     """
     for event in events:
+        await note_framed(match_id, uuid.UUID(event["id"]))
         await manager.broadcast_to_match(match_id, message_frame(event))
 
 

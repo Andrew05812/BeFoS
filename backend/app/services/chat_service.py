@@ -8,7 +8,7 @@ from app.analytics.tracker import Event, tracker
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models.chat import KIND_TEXT
 from app.repositories.activity_repo import ActivityRepository
-from app.repositories.chat_repo import ChatRepository
+from app.repositories.chat_repo import ChatRepository, status_of
 from app.repositories.social_repo import SocialRepository
 
 
@@ -29,6 +29,9 @@ def message_frame(dto: dict) -> dict:
         "sender_id": dto["sender_id"],
         "body": dto["body"],
         "created_at": dto["created_at"].isoformat(),
+        "seq": dto["seq"],
+        "status": dto["status"],
+        "delivered_at": None if dto["delivered_at"] is None else dto["delivered_at"].isoformat(),
         "is_read": dto["is_read"],
         "kind": dto["kind"],
         "plan": (
@@ -40,7 +43,13 @@ def message_frame(dto: dict) -> dict:
 
 
 def message_dto(
-    msg, viewer_id: uuid.UUID, *, is_read: bool, activity=None, is_latest: bool = False
+    msg,
+    viewer_id: uuid.UUID,
+    *,
+    is_read: bool,
+    delivery_status: str | None = None,
+    activity=None,
+    is_latest: bool = False,
 ) -> dict:
     """One chat line as the API answers it, for whoever has the row and the viewer.
 
@@ -53,6 +62,9 @@ def message_dto(
         "sender_id": str(msg.sender_id),
         "body": msg.body,
         "created_at": msg.created_at,
+        "seq": msg.seq,
+        "delivered_at": msg.delivered_at if msg.sender_id == viewer_id else None,
+        "status": status_of(msg, is_read, delivery_status) if msg.sender_id == viewer_id else None,
         "is_read": is_read,
         "is_own": msg.sender_id == viewer_id,
         "client_msg_id": msg.client_msg_id,
@@ -161,8 +173,23 @@ class ChatService:
     async def history(
         self, match_id: uuid.UUID, user_id: uuid.UUID, *, limit: int = 50, before_id: uuid.UUID | None = None
     ) -> dict:
-        await self._require_membership_for_write(match_id, user_id)
-        lines = await self.repo.list_messages(match_id, limit=limit + 1, before_id=before_id)
+        """A page of the conversation ending at ``before_id``, and the receipt it earns.
+
+        The receipt stops at the page's newest line: a reader who asked for older lines has not
+        seen anything written after them, and marking the whole pair read because a history screen
+        opened once would tell a sender «прочитано» about a sentence still below the fold.
+
+        The page itself is not a membership write: it is read, then receipted. Under
+        ``FOR KEY SHARE`` a delete of the match (a block, an account erasure) waits for this
+        transaction to COMMIT instead of failing its child insert with a foreign-key violation,
+        so the open can never be a 500. The only new row is the receipt, and either it lands in one
+        of these two orders (before the delete, which then cascades it away) or the delete is already
+        visible and no receipt is written at all.
+        """
+        await self._require_membership(match_id, user_id)
+        lines = await self.repo.list_messages(
+            match_id, reader_id=user_id, limit=limit + 1, before_id=before_id
+        )
         has_more = len(lines) > limit
         lines = lines[-limit:]  # ascending window: the extra probe row sits at the front
         journal = [line for line in lines if line.message.kind != KIND_TEXT]
@@ -174,13 +201,14 @@ class ChatService:
         else:
             # A page of sentences somebody typed pays nothing for a plan it does not carry.
             newest, titles = {}, {}
-        marked = await self.repo.mark_read(match_id, user_id)
+        marked = await self.receipt_page(match_id, user_id, lines)
         await self.session.commit()
         page = [
             message_dto(
                 line.message,
                 user_id,
                 is_read=line.is_read,
+                delivery_status=line.delivery_status,
                 activity=titles.get(line.message.plan_activity_id),
                 is_latest=line.message.id == newest.get(line.message.plan_activity_id),
             )
@@ -189,10 +217,93 @@ class ChatService:
         return {
             "messages": page,
             "has_more": has_more,
+            "next_seq": max((line.message.seq for line in lines), default=0),
             # The count is reported so the caller can broadcast the receipt: opening a chat
             # is how a reader consumes a backlog, and if the mark happens here in silence the
             # follow-up POST /read finds nothing left and the sender never sees «прочитано».
             "marked_read": marked,
+        }
+
+    async def receipt_page(self, match_id: uuid.UUID, user_id: uuid.UUID, lines) -> int:
+        """Record that the reader opened this page of the conversation, and answer how many moved.
+
+        A step of its own so the transaction boundary stays visible: the page read and the receipt
+        it earns are two statements of one transaction, and the receipt's own write is a door a
+        caller can stand at without also holding the read.
+        """
+        up_to = lines[-1].message.seq if lines else None
+        return await self.repo.mark_read(match_id, user_id, up_to_seq=up_to)
+
+    async def mark_delivered(
+        self, match_id: uuid.UUID, user_id: uuid.UUID, message_ids: list[uuid.UUID]
+    ) -> list[str]:
+        """Record that this person's device holds the named lines; answer the ids it moved.
+
+        Idempotent by construction: an id already stamped, the reader's own line, a recalled one,
+        or one from another conversation changes no row and names itself in no answer. The count of
+        receipts and what changed both travel back, so the caller can tell the partner and the
+        client can forget about a retry.
+        """
+        await self._require_membership_for_write(match_id, user_id)
+        changed = await self.repo.mark_delivered(
+            match_id, user_id, message_ids
+        )
+        await self.session.commit()
+        return [str(message_id) for message_id in changed]
+
+    async def sync(
+        self,
+        match_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        after_seq: int,
+        limit: int = 100,
+        mark: bool = True,
+    ) -> dict:
+        """What the pair wrote while this device was not listening, from its own last position.
+
+        ``after_seq`` is the client's cursor, not a time: clocks drift, a timestamp can be equal
+        twice, but a line's seq is its place in the conversation. Every pair write holds the pair's
+        advisory lock until COMMIT, so for one conversation a higher seq becomes visible only after
+        every lower one has committed — no hole for a cursor to step over.
+
+        The answer has the shape the socket frame carries, so a client reconciles both through one
+        path and deduplicates on the id it already has. Where the window stops is reported as
+        DTO ``next_seq``, the same word on the wire; a device sends it back as its cursor. Repeating the
+        request is safe: nothing is written except the already-existing row's replay mark.
+        """
+        await self._require_membership(match_id, user_id)
+        lines = await self.repo.messages_since(
+            match_id, after_seq, user_id, limit=limit + 1
+        )
+        has_more = len(lines) > limit
+        lines = lines[:limit]
+        if lines and mark:
+            await self.repo.record_replays([line.message.id for line in lines])
+        await self.session.commit()
+        journal = [line for line in lines if line.message.kind != KIND_TEXT]
+        if journal:
+            newest = await self.repo.latest_plan_events(match_id)
+            titles = await self.activities.get_by_ids(
+                sorted({line.message.plan_activity_id for line in journal if line.message.plan_activity_id})
+            )
+        else:
+            newest, titles = {}, {}
+        page = [
+            message_dto(
+                line.message,
+                user_id,
+                is_read=line.is_read,
+                delivery_status=line.delivery_status,
+                activity=titles.get(line.message.plan_activity_id),
+                is_latest=line.message.id == newest.get(line.message.plan_activity_id),
+            )
+            for line in lines
+        ]
+        return {
+            "messages": page,
+            "has_more": has_more,
+            "next_seq": lines[-1].message.seq if lines else after_seq,
         }
 
     async def mark_read(self, match_id: uuid.UUID, user_id: uuid.UUID) -> int:

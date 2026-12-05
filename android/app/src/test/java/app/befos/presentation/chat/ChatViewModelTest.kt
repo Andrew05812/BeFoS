@@ -8,6 +8,7 @@ import app.befos.domain.model.PublicProfile
 import app.befos.domain.repository.ChatEvent
 import app.befos.domain.repository.ChatRepository
 import app.befos.domain.repository.MatchRepository
+import app.befos.domain.repository.MessageSync
 import app.befos.domain.repository.SafetyRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -37,6 +38,12 @@ class ChatViewModelTest {
     private val events = MutableSharedFlow<ChatEvent>(extraBufferCapacity = 16)
     private val repo: ChatRepository = mockk {
         every { socket(any()) } returns events
+        // Stage 133. A catch-up from the greeting that finds nothing newer is the ordinary
+        // reconnect; a case about a missed page states its own answer.
+        coEvery { sync(any(), any()) } returns ApiResult.Success(MessageSync(emptyList()))
+        // The ack of a line that flies in goes back on the socket while the thread is on screen.
+        coEvery { acknowledgeOverSocket(any(), any()) } returns true
+        coEvery { acknowledgeDelivered(any(), any()) } returns ApiResult.Success(1)
     }
     // The header name comes from `partner`; cases that watch it re-stub it, the rest keep the refusal.
     private val matchRepo: MatchRepository = mockk {
@@ -53,9 +60,10 @@ class ChatViewModelTest {
         sharedInterests = emptyList(),
     )
 
-    private fun message(id: String, own: Boolean, body: String = "hi") = Message(
+    private fun message(id: String, own: Boolean, body: String = "hi", seq: Long = 0) = Message(
         id = id, matchId = "m1", senderId = if (own) "me" else "them",
         body = body, createdAt = "2026-01-01T00:00:0$id", isRead = false, isOwn = own,
+        seq = seq,
     )
 
     @Test
@@ -235,7 +243,7 @@ class ChatViewModelTest {
         // Not connected until the socket opens.
         assertEquals(false, vm.uiState.value.connected)
 
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         assertEquals(true, vm.uiState.value.connected)
 
@@ -280,7 +288,7 @@ class ChatViewModelTest {
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         events.tryEmit(ChatEvent.Error("Сервер не отвечает. Попробуйте ещё раз."))
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(true, vm.uiState.value.connected)
@@ -296,7 +304,7 @@ class ChatViewModelTest {
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         events.tryEmit(ChatEvent.Error("Сообщение не отправлено. Попробуйте ещё раз."))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
@@ -308,10 +316,11 @@ class ChatViewModelTest {
 
     @Test
     fun `a reconnect reads the messages that arrived while the socket was down`() = runTest {
-        coEvery { repo.history("m1", any()) } returnsMany listOf(
-            ApiResult.Success(listOf(message("1", false, "привет"))),
-            ApiResult.Success(listOf(message("1", false, "привет"), message("2", false, "пока"))),
-        )
+        coEvery { repo.history("m1", any()) } returns
+            ApiResult.Success(listOf(message("1", false, "привет", seq = 100)))
+        // The room now stands at 2; the screen's own edge is 100, so that is what it asks from.
+        coEvery { repo.sync("m1", 100) } returns
+            ApiResult.Success(MessageSync(listOf(message("2", false, "пока", seq = 101))))
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
@@ -319,19 +328,23 @@ class ChatViewModelTest {
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         assertEquals(listOf("1"), vm.uiState.value.messages.map { it.id })
 
-        // The first Connected is the socket opening behind a history load that already
-        // happened, so it reads nothing again.
-        events.tryEmit(ChatEvent.Connected)
+        // The screen joins a socket that is already open: the greeting states where the room
+        // stands, and the page already on screen is the one it loaded — nothing is read again.
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 0) { repo.sync("m1", any()) }
         coVerify(exactly = 1) { repo.history("m1", any()) }
 
+        // The connection really drops and comes back: this greeting is a gap, read from its own
+        // number rather than from a page the screen would have had to guess at.
         events.tryEmit(ChatEvent.Disconnected)
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 2))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(listOf("1", "2"), vm.uiState.value.messages.map { it.id })
-        coVerify(exactly = 2) { repo.history("m1", any()) }
+        coVerify(exactly = 1) { repo.history("m1", any()) }
+        coVerify(exactly = 1) { repo.sync("m1", 100) }
     }
 
     @Test
@@ -346,7 +359,7 @@ class ChatViewModelTest {
         vm.onDraftChange("черновик")
 
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(listOf("1"), vm.uiState.value.messages.map { it.id })
@@ -420,6 +433,9 @@ class ChatViewModelTest {
             coEvery { history("m1", any()) } returns ApiResult.Success(listOf(message("1", false, "привет")))
             coEvery { markRead("m1") } returns ApiResult.Success(Unit)
             coEvery { sendTyping(any(), any()) } returns Unit
+            coEvery { sync(any(), any()) } returns ApiResult.Success(MessageSync(emptyList()))
+            coEvery { acknowledgeOverSocket(any(), any()) } returns true
+            coEvery { acknowledgeDelivered(any(), any()) } returns ApiResult.Success(1)
         }
 
         val vm = ChatViewModel(dialingRepo, matchRepo, safety, "m1")
@@ -427,11 +443,14 @@ class ChatViewModelTest {
 
         // The dial answers. Nothing arrived while the screen waited for the page it already has.
         connection.value = true
+        frames.tryEmit(ChatEvent.SyncReady(seq = 40))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(true, vm.uiState.value.connected)
         assertEquals(listOf("1"), vm.uiState.value.messages.map { it.id })
         coVerify(exactly = 1) { dialingRepo.history("m1", any()) }
+        // The screen never had a link to lose, so the greeting is not a gap and pays for no read.
+        coVerify(exactly = 0) { dialingRepo.sync("m1", any()) }
     }
 
     @Test
@@ -443,19 +462,25 @@ class ChatViewModelTest {
                 connection.map { if (it) ChatEvent.Connected else ChatEvent.Disconnected },
                 frames,
             )
-            coEvery { history("m1", any()) } returnsMany listOf(
-                ApiResult.Success(listOf(message("1", false, "привет"))),
-                ApiResult.Success(listOf(message("1", false, "привет"), message("2", false, "пока"))),
-            )
+            coEvery { history("m1", any()) } returns
+                ApiResult.Success(listOf(message("1", false, "привет", seq = 30)))
+            // The room greets the reconnect at 40; the screen holds 30, so it asks from there.
+            coEvery { sync("m1", 30) } returns
+                ApiResult.Success(MessageSync(listOf(message("2", false, "пока", seq = 40))))
             coEvery { markRead("m1") } returns ApiResult.Success(Unit)
             coEvery { sendTyping(any(), any()) } returns Unit
+            coEvery { acknowledgeOverSocket(any(), any()) } returns true
+            coEvery { acknowledgeDelivered(any(), any()) } returns ApiResult.Success(1)
         }
 
         val vm = ChatViewModel(dialingRepo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         connection.value = true
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
+        frames.tryEmit(ChatEvent.SyncReady(seq = 40))
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
         coVerify(exactly = 1) { dialingRepo.history("m1", any()) }
+        coVerify(exactly = 0) { dialingRepo.sync("m1", any()) }
 
         // A connection this screen really had, lost and won back: the page it never showed is
         // still only in the database.
@@ -465,10 +490,13 @@ class ChatViewModelTest {
 
         connection.value = true
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
+        frames.tryEmit(ChatEvent.SyncReady(seq = 40))
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(true, vm.uiState.value.connected)
         assertEquals(listOf("1", "2"), vm.uiState.value.messages.map { it.id })
-        coVerify(exactly = 2) { dialingRepo.history("m1", any()) }
+        coVerify(exactly = 1) { dialingRepo.history("m1", any()) }
+        coVerify(exactly = 1) { dialingRepo.sync("m1", 30) }
     }
 
     @Test
@@ -569,21 +597,20 @@ class ChatViewModelTest {
 
     @Test
     fun `a gap read that fails after reconnect names itself instead of staying silent`() = runTest {
-        coEvery { repo.history("m1", any()) } returnsMany listOf(
-            ApiResult.Success(listOf(message("1", false, "привет"))),
-            ApiResult.Error(-1, "Сервер недоступен. Проверьте соединение и попробуйте ещё раз."),
-        )
+        coEvery { repo.history("m1", any()) } returns ApiResult.Success(listOf(message("1", false, "привет")))
+        coEvery { repo.sync("m1", 0) } returns
+            ApiResult.Error(-1, "Сервер недоступен. Проверьте соединение и попробуйте ещё раз.")
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         events.tryEmit(ChatEvent.Disconnected)
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         // The pill says the link is back, so the read that failed behind it has to say so too:
@@ -597,21 +624,19 @@ class ChatViewModelTest {
 
     @Test
     fun `a failed gap read leaves the open thread and the draft alone`() = runTest {
-        coEvery { repo.history("m1", any()) } returnsMany listOf(
-            ApiResult.Success(listOf(message("1", false, "привет"))),
-            ApiResult.Error(-1, "Сервер недоступен."),
-        )
+        coEvery { repo.history("m1", any()) } returns ApiResult.Success(listOf(message("1", false, "привет")))
+        coEvery { repo.sync("m1", 0) } returns ApiResult.Error(-1, "Сервер недоступен.")
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         vm.onDraftChange("черновик")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(listOf("1"), vm.uiState.value.messages.map { it.id })
@@ -623,17 +648,18 @@ class ChatViewModelTest {
         coEvery { repo.history("m1", any()) } returnsMany listOf(
             ApiResult.Success(listOf(message("1", false, "привет"))),
             ApiResult.Error(-1, "Сервер недоступен."),
-            ApiResult.Success(listOf(message("1", false, "привет"), message("2", false, "пока"))),
         )
+        // The gap behind the notice is a catch-up of its own, and it failed the same way.
+        coEvery { repo.sync("m1", 0) } returns ApiResult.Error(-1, "Сервер недоступен.")
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         vm.retryHistory()
@@ -648,18 +674,19 @@ class ChatViewModelTest {
     fun `a gap page that arrives after a failed read closes the notice`() = runTest {
         coEvery { repo.history("m1", any()) } returnsMany listOf(
             ApiResult.Success(listOf(message("1", false, "привет"))),
-            ApiResult.Error(-1, "Сервер недоступен."),
             ApiResult.Success(listOf(message("1", false, "привет"), message("2", false, "пока"))),
         )
+        // The reconnect's catch-up is the read that failed here.
+        coEvery { repo.sync("m1", 0) } returns ApiResult.Error(-1, "Сервер недоступен.")
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         assertTrue(vm.uiState.value.historyError != null)
 
@@ -673,19 +700,18 @@ class ChatViewModelTest {
 
     @Test
     fun `a message that flies in over the socket does not retire an unread gap page`() = runTest {
-        coEvery { repo.history("m1", any()) } returnsMany listOf(
-            ApiResult.Success(listOf(message("1", false, "привет"))),
-            ApiResult.Error(-1, "Сервер недоступен."),
-        )
+        coEvery { repo.history("m1", any()) } returns ApiResult.Success(listOf(message("1", false, "привет")))
+        // The reconnect's catch-up is the read that failed here.
+        coEvery { repo.sync("m1", 0) } returns ApiResult.Error(-1, "Сервер недоступен.")
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         // One bubble arriving live says nothing about the rest of the page that did not
@@ -711,7 +737,7 @@ class ChatViewModelTest {
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         assertNull(vm.uiState.value.partnerName)
 
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals("Аня", vm.uiState.value.partnerName)
@@ -731,7 +757,7 @@ class ChatViewModelTest {
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         coVerify(exactly = 2) { matchRepo.partner("m1") }
@@ -750,7 +776,7 @@ class ChatViewModelTest {
         assertEquals("Аня", vm.uiState.value.partnerName)
 
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         coVerify(exactly = 1) { matchRepo.partner("m1") }
@@ -786,12 +812,12 @@ class ChatViewModelTest {
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         assertNull(vm.uiState.value.partnerName)
 
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals("Аня", vm.uiState.value.partnerName)
@@ -833,19 +859,17 @@ class ChatViewModelTest {
 
     @Test
     fun `a gap read that finds the pair gone stops promising a retry`() = runTest {
-        coEvery { repo.history("m1", any()) } returnsMany listOf(
-            ApiResult.Success(listOf(message("1", false, "привет"))),
-            ApiResult.Error(404, "Пара не найдена. Обновите список."),
-        )
+        coEvery { repo.history("m1", any()) } returns ApiResult.Success(listOf(message("1", false, "привет")))
+        coEvery { repo.sync("m1", 0) } returns ApiResult.Error(404, "Пара не найдена. Обновите список.")
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
         val vm = ChatViewModel(repo, matchRepo, safety, "m1")
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         // The bubbles the reader already has stay on screen; what ends is the promise that the
@@ -856,10 +880,9 @@ class ChatViewModelTest {
 
     @Test
     fun `a page that arrives after a refusal leaves the thread open again`() = runTest {
-        coEvery { repo.history("m1", any()) } returnsMany listOf(
-            ApiResult.Error(404, "Пара не найдена. Обновите список."),
-            ApiResult.Success(listOf(message("1", false, "привет"))),
-        )
+        coEvery { repo.history("m1", any()) } returns ApiResult.Error(404, "Пара не найдена. Обновите список.")
+        // The catch-up that follows is the pair answering for itself with a page.
+        coEvery { repo.sync("m1", 0) } returns ApiResult.Success(MessageSync(listOf(message("1", false, "привет"))))
         coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
         coEvery { repo.sendTyping(any(), any()) } returns Unit
 
@@ -867,10 +890,10 @@ class ChatViewModelTest {
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         assertTrue(vm.uiState.value.gone)
 
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
         events.tryEmit(ChatEvent.Disconnected)
-        events.tryEmit(ChatEvent.Connected)
+        events.tryEmit(ChatEvent.SyncReady(seq = 0))
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         // A page that came through is the pair answering for itself: the end-of-thread state

@@ -13,6 +13,8 @@ import app.befos.data.mapper.toDomain
 import app.befos.data.remote.ApiService
 import app.befos.domain.model.Message
 import app.befos.domain.model.MessagePlan
+import app.befos.domain.model.MessageStatus
+import app.befos.domain.repository.MessageSync
 import app.befos.domain.repository.ChatEvent
 import app.befos.domain.repository.ChatRepository
 import io.ktor.client.HttpClient
@@ -37,8 +39,12 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -173,6 +179,21 @@ class ChatSocket(
         session?.outgoing?.send(Frame.Text(payload.toString()))
     }
 
+    /**
+     * Stage 133. Tell the room this device holds these lines, so the sender's «доставлено» is the
+     * recipient phone's word and not this server's hope. It is the socket's ack when the chat is
+     * open and the REST call when the phone was away; both settle on the same row.
+     */
+    suspend fun acknowledge(messageIds: List<String>): Boolean {
+        if (messageIds.isEmpty()) return false
+        val live = session ?: return false
+        val payload = buildJsonObject {
+            put("type", "delivered")
+            put("message_ids", JsonArray(messageIds.map { JsonPrimitive(it) }))
+        }
+        return runCatching { live.outgoing.send(Frame.Text(payload.toString())) }.isSuccess
+    }
+
     internal suspend fun parse(text: String): ChatEvent? {
         val obj = runCatching { befosJson.parseToJsonElement(text) as JsonObject }.getOrNull() ?: return null
         val me = tokenStore.current()?.userId
@@ -188,6 +209,12 @@ class ChatSocket(
                         createdAt = obj["created_at"]?.jsonPrimitive?.content ?: "",
                         isRead = obj["is_read"]?.jsonPrimitive?.boolean ?: false,
                         isOwn = senderId == me,
+                        // Stage 133. The frame carries the line's position and the author's
+                        // status, so a socket that is alive says the same words a sync would and
+                        // the screen reconciles both by the id it already holds.
+                        seq = obj["seq"]?.jsonPrimitive?.longOrNull ?: 0L,
+                        status = MessageStatus.of(obj["status"]?.jsonPrimitive?.contentOrNull),
+                        deliveredAt = obj["delivered_at"]?.jsonPrimitive?.contentOrNull,
                         // A frame from a server that has no journal carries neither key, and the
                         // defaults are what that server's lines always were: a typed sentence.
                         kind = obj["kind"]?.jsonPrimitive?.content ?: "text",
@@ -199,6 +226,18 @@ class ChatSocket(
                 userId = obj["user_id"]?.jsonPrimitive?.content ?: "",
                 typing = obj["typing"]?.jsonPrimitive?.boolean ?: true,
             )
+            "sync_ready" -> ChatEvent.SyncReady(
+                seq = obj["seq"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+            "delivered" -> {
+                // The partner's device acknowledged these lines, named by id: the author's own
+                // «доставлено» for those bubbles refreshes by the ids it holds, not by a timestamp
+                // it would have to guess from.
+                val ids = obj["message_ids"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    .orEmpty()
+                if (ids.isEmpty()) null else ChatEvent.Delivered(ids)
+            }
             "read" -> ChatEvent.Read(obj["user_id"]?.jsonPrimitive?.content ?: "")
             "message_recalled" -> ChatEvent.Recalled(obj["message_id"]?.jsonPrimitive?.content ?: "")
             "presence" -> ChatEvent.Presence(
@@ -323,6 +362,26 @@ class ChatRepositoryImpl(
 
     override suspend fun send(matchId: String, body: String, clientMsgId: String?): ApiResult<Message> =
         api.sendMessage(matchId, body, clientMsgId).map { it.toDomain() }
+
+    override suspend fun sync(matchId: String, afterSeq: Long): ApiResult<MessageSync> =
+        api.syncMessages(matchId, afterSeq = afterSeq).map { page ->
+            MessageSync(
+                messages = page.messages.map { it.toDomain() },
+                nextSeq = page.nextSeq,
+                hasMore = page.hasMore,
+            )
+        }
+
+    override suspend fun acknowledgeDelivered(matchId: String, messageIds: List<String>): ApiResult<Int> =
+        api.acknowledgeDelivered(matchId, messageIds).map { it.delivered }
+
+    /**
+     * The same word over the open socket, when there is one. A send over a closed session throws in
+     * the caller's face and the answer here is «no socket said it», which the caller reads as the
+     * reason to take the REST door; a live socket's frame is answered with `delivered_ack`.
+     */
+    override suspend fun acknowledgeOverSocket(matchId: String, messageIds: List<String>): Boolean =
+        socketFor(matchId).acknowledge(messageIds)
 
     override suspend fun markRead(matchId: String): ApiResult<Unit> = api.markRead(matchId)
 

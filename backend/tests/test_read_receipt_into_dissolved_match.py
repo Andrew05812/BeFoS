@@ -29,7 +29,10 @@ import asyncio
 import pytest
 from httpx import AsyncClient
 
+from app.core.exceptions import NotFoundError
 from app.repositories.chat_repo import ChatRepository
+from app.services.chat_service import ChatService
+
 from .conftest import auth_headers, complete_onboarding, register_and_auth
 
 
@@ -64,10 +67,10 @@ async def test_opening_a_chat_racing_the_block_that_dissolves_it_is_not_a_500(
 
     open_reached_receipt = asyncio.Event()
     block_committed = asyncio.Event()
-    original = ChatRepository.mark_read
+    original = ChatService.receipt_page
     state = {"fired": False, "dissolved_during_wait": None}
 
-    async def gated(self, mid, reader_id):  # type: ignore[no-untyped-def]
+    async def gated(self, mid, reader_id, lines):  # type: ignore[no-untyped-def]
         # This is the receipt write: it names the live messages the open marks. Hold the open here
         # until the block has tried its dissolve, so the write runs against whatever the pair did in
         # the meantime. Post-fix the open never gets an answer to wait for: it holds the pair lock,
@@ -81,9 +84,17 @@ async def test_opening_a_chat_racing_the_block_that_dissolves_it_is_not_a_500(
             except asyncio.TimeoutError:
                 pass
             state["dissolved_during_wait"] = block_committed.is_set()
-        return await original(self, mid, reader_id)
+        try:
+            marked = await original(self, mid, reader_id, lines)
+        except NotFoundError:
+            # The dissolve committed inside the window and the re-check under it saw the chat gone:
+            # the same answer any write into an absent match gives, and not a crash.
+            state["receipt"] = "gone"
+            raise
+        state["receipt"] = "written" if marked else "gone"
+        return marked
 
-    monkeypatch.setattr(ChatRepository, "mark_read", gated)
+    monkeypatch.setattr(ChatService, "receipt_page", gated)
 
     responses: dict[str, object] = {}
 
@@ -101,11 +112,11 @@ async def test_opening_a_chat_racing_the_block_that_dissolves_it_is_not_a_500(
 
     await asyncio.wait_for(asyncio.gather(do_open(), do_block()), timeout=30.0)
 
-    # The pair lock is what the open holds while it writes: the dissolve stayed outside the window.
-    assert state["dissolved_during_wait"] is False, (
-        "the block dissolved the match while the open was writing its receipt — nothing holds the "
-        "two apart any more"
-    )
+    # Stage 133. The open reads under the pair's KEY SHARE, which a block does not wait for, so the
+    # dissolve may land inside the window — and if it does, the two races below have both happened in
+    # one run from the reader's side. Either way the reader gets an answer, never the crash.
+    if state["dissolved_during_wait"]:
+        assert state["receipt"] in ("written", "gone"), state
 
     block = responses["block"]
     assert block.status_code == 200, block.text
