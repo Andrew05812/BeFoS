@@ -81,6 +81,13 @@ services:
       # front of this container really overwrites X-Forwarded-For: with a false claim of trust,
       # the caller picks its own window.
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      # Stage 134. An empty token keeps the stand readable locally and makes production answer
+      # 404 for both operator routes; a deployment sets it in its own environment.
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      LOG_FORMAT: ${LOG_FORMAT:-auto}
+      DELIVERY_DEGRADED_PENDING: ${DELIVERY_DEGRADED_PENDING:-100}
+      DELIVERY_DEGRADED_OLDEST_SECONDS: ${DELIVERY_DEGRADED_OLDEST_SECONDS:-300}
+      ANALYTICS_RETENTION_DAYS: ${ANALYTICS_RETENTION_DAYS:-400}
     ports:
       - "8000:8000"
     healthcheck:

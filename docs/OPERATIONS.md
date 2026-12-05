@@ -700,6 +700,8 @@ pg_prepared_statements` не должно показывать обобщённ�
 |----------|---------------|---------------------|
 | `GET /api/v1/health` | процесс backend жив | всегда 200 |
 | `GET /api/v1/health/db` | соединение берётся и `SELECT 1` выполняется | 503 `{"status":"degraded","database":"unavailable"}` |
+| `GET /api/v1/health/ready` | приложение готово принимать трафик: та же проверка с бюджетом 2 с | 503 `{"status":"degraded","state":"unavailable","database":"unavailable"}` |
+| `GET /api/v1/health/delivery` | очередь доставки и работник этого процесса | 503, если база не читается |
 
 Healthcheck контейнера (`docker-compose.yml`) опрашивает `/health`, потому что «процесс
 жив» и «база жива» — разные утверждения, и первое нужно для управления самим контейнером.
@@ -718,6 +720,14 @@ user и пароль строки подключения, а маршрут от
 на `/health/db` читается как «я спрашиваю слишком часто», а не как «сервис падает». Проверено
 тестом: при уменьшенном потолке второй запрос ещё получает ответ про базу, третий — 429
 `rate_limited`, и `/health` в это же время продолжает отдавать 200.
+
+Полный каталог метрик, пороги и правила для совместимого мониторинга — в
+[`OBSERVABILITY.md`](OBSERVABILITY.md); безопасные процедуры на каждый отказ — в
+[`RUNBOOKS.md`](RUNBOOKS.md), копия и восстановление — в [`BACKUP_RESTORE.md`](BACKUP_RESTORE.md).
+
+`GET /metrics` отдаёт Prometheus text 0.0.4 и закрыт `METRICS_TOKEN`; в production без токена
+маршрут отвечает 404. `/health/delivery` добавляет `state` (`healthy`/`degraded`/`unavailable`);
+пороги `DELIVERY_DEGRADED_PENDING` и `DELIVERY_DEGRADED_OLDEST_SECONDS` — настройки, а не SLA.
 
 `/docs`, `/redoc` и `/openapi.json` в production не отвечают (404), и корневой ответ на `/`
 на них не ссылается; на стенде в development все три работают. Если нужно прочитать контракт,
@@ -770,8 +780,10 @@ docker exec -u root befos_backend chown -R 10001:10001 /app/uploads
 
 ## 10. Логи
 
-`docker logs befos_backend` (stdout, плоские строки, JSON не используется намеренно —
-один узел и человек вместо парсера):
+`docker logs befos_backend` (stdout). В development — плоские строки; в production
+`LOG_FORMAT=auto` включает JSON с полями `timestamp`, `level`, `service`, `environment`,
+`logger`, `request_id`, `event`, а для HTTP — `method`, `route`, `status`, `duration_ms`.
+Формат и правила — в [`OBSERVABILITY.md`](OBSERVABILITY.md). Пример development-строки:
 
 ```
 2026-10-04 16:43:44 | WARNING  | app.core.database | c25062b2415d4a58 | no database connection for this request (ConnectionRefusedError)

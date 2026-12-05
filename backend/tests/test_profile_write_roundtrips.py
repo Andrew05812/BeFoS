@@ -141,7 +141,10 @@ async def test_the_write_does_not_grow_with_the_answer(client: AsyncClient) -> N
     assert _count_of(few, _INTEREST_INSERT) == 1
     assert _count_of(many, _INTEREST_INSERT) == 1, "the set was written one row per statement"
     assert len(many) == len(few), f"{len(few)} trips for one interest, {len(many)} for thirty"
-    assert len(many) <= 10, f"{len(many)} trips to write a profile and its interests"
+    # Stage 134 adds the one daily-aggregate write that counts the onboarding event. It is a
+    # constant, not a function of the answer, so the shape this test guards — thirty names cost
+    # no more than one — is unchanged; only the floor rose by one statement.
+    assert len(many) <= 11, f"{len(many)} trips to write a profile and its interests"
 
 
 async def test_the_answer_comes_from_the_row_the_write_returned(client: AsyncClient) -> None:

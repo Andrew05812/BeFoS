@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.analytics.tracker import Event, tracker
 from app.compatibility.traits import GOAL_KEYS
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models import Interest, PHOTO_DISPLAY_ORDER, Photo, Profile
@@ -147,7 +148,8 @@ class ProfileService:
         # The stamp is what makes this profile showable to anybody else. A re-submitted
         # onboarding keeps the first answer's timestamp: the second one does not change
         # the fact that the person finished, and it must not look like they only just did.
-        if profile.onboarding_completed_at is None:
+        first_completion = profile.onboarding_completed_at is None
+        if first_completion:
             profile.onboarding_completed_at = datetime.now(timezone.utc)
 
         written_interests = await self._set_interests(profile, data.get("interests") or [])
@@ -166,6 +168,11 @@ class ProfileService:
         await ActivityRepository(self.session).invalidate_for_user(user_id)
         await CompatibilityService(self.session).refresh_pair_scores(user_id)
         await self.session.commit()
+        if first_completion:
+            # A resubmitted onboarding is not a second person arriving; only the first stamp is
+            # the product event. The record runs after the commit that made the profile showable.
+            tracker.track(Event.ONBOARDING_COMPLETED, str(user_id))
+            await tracker.record(Event.ONBOARDING_COMPLETED)
         return profile
 
     async def update(self, user_id: uuid.UUID, data: dict) -> Profile:

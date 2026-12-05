@@ -109,6 +109,11 @@ class AuthService:
             str(user.id),
             invite_applied=invite_applied,
         )
+        await tracker.record(Event.REGISTRATION_COMPLETED, invite_applied=invite_applied)
+        if invite_applied:
+            # The registration is the row that commits; the invitation's own event is counted only
+            # after that commit, so a rolled-back signup cannot leave a spent door in the counters.
+            await tracker.record(Event.INVITE_ACCEPTED)
         try:
             await VerificationService(self.session).send_letter(user)
         except (MailChannelUnavailable, smtplib.SMTPException, OSError) as error:

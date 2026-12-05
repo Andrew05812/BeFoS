@@ -145,6 +145,7 @@ class ReferralService:
                 await self.session.rollback()
                 continue
             tracker.track(Event.INVITE_CREATED, str(inviter.id))
+            await tracker.record(Event.INVITE_CREATED)
             logger.info("Invitation minted inviter_id=%s", inviter.id)
             return self._out(invitation, now)
 
@@ -195,6 +196,7 @@ class ReferralService:
             invitation.revoked_at = _now()
             await self.session.commit()
             tracker.track(Event.INVITE_REVOKED, str(inviter.id))
+        await tracker.record(Event.INVITE_REVOKED)
 
     async def preview(self, code: str) -> dict:
         """Whether a code opens a door, and when it closes. Nothing about the inviter."""
@@ -218,6 +220,7 @@ class ReferralService:
             and invitation.expires_at > now
         )
         tracker.track(Event.INVITE_OPENED, None, valid=valid, via="app")
+        await tracker.record(Event.INVITE_OPENED, valid=valid, via="app")
         return {
             "valid": valid,
             "expires_at": invitation.expires_at if invitation is not None else None,

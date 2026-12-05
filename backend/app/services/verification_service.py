@@ -27,6 +27,7 @@ import smtplib
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.analytics.tracker import Event, tracker
 from app.core.exceptions import UnauthorizedError
 from app.core.logging import get_logger
 from app.core.security import (
@@ -118,3 +119,5 @@ class VerificationService:
         user.is_verified = True
         await self.session.commit()
         logger.info("Confirmed the address of an account user_id=%s", user.id)
+        tracker.track(Event.EMAIL_CONFIRMED, str(user.id))
+        await tracker.record(Event.EMAIL_CONFIRMED)

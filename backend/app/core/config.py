@@ -153,6 +153,25 @@ class Settings(BaseSettings):
     # ``status = 'pending'``; it costs the database nothing when nobody is holding a socket.
     delivery_poll_seconds: float = Field(default=5.0, alias="DELIVERY_POLL_SECONDS")
 
+    # --- Observability (stage 134). ---
+    # The token that opens /metrics and the analytics read. Empty means «no token»: a development
+    # stand answers without one, while production refuses to expose either route (404) until the
+    # deployment names one — an unauthenticated metrics page is a map of the service.
+    metrics_token: str = Field(default="", alias="METRICS_TOKEN")
+    # `auto` is JSON in production and the readable line format everywhere else; an explicit value
+    # overrides it. The formatter is a sink concern, not a product switch.
+    log_format: str = Field(default="auto", alias="LOG_FORMAT")
+    # Delivery is degraded when the queue it is not draining is large or old. These are starting
+    # thresholds, meant to be changed after the first real measurements; they live in settings so
+    # the probe and the alert configuration cannot drift apart.
+    delivery_degraded_pending: int = Field(default=100, alias="DELIVERY_DEGRADED_PENDING")
+    delivery_degraded_oldest_seconds: int = Field(
+        default=300, alias="DELIVERY_DEGRADED_OLDEST_SECONDS"
+    )
+    # Daily aggregate rows, one per event and safe dimension set. Nothing here names a person, so
+    # the retention question is a volume one: 400 days keeps a year and a share for comparison.
+    analytics_retention_days: int = Field(default=400, alias="ANALYTICS_RETENTION_DAYS")
+
     @field_validator("cors_origins")
     @classmethod
     def _strip(cls, v: str) -> str:
@@ -190,6 +209,44 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"DELIVERY_POLL_SECONDS={v} is outside 0.2..60. The NOTIFY path carries the common case; "
                 "this interval is the ceiling for a missed signal."
+            )
+        return v
+
+    @field_validator("log_format")
+    @classmethod
+    def _known_log_format(cls, v: str) -> str:
+        cleaned = (v or "auto").strip().lower()
+        if cleaned not in {"auto", "text", "json"}:
+            raise ValueError(
+                f"LOG_FORMAT={v!r} is not one of auto, text, json: a typo would silently pick a "
+                "format no log collector expects."
+            )
+        return cleaned
+
+    @field_validator("delivery_degraded_pending")
+    @classmethod
+    def _pending_threshold(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("DELIVERY_DEGRADED_PENDING must be at least 1: zero is not a queue.")
+        return v
+
+    @field_validator("delivery_degraded_oldest_seconds")
+    @classmethod
+    def _oldest_threshold(cls, v: int) -> int:
+        if not 10 <= v <= 86400:
+            raise ValueError(
+                "DELIVERY_DEGRADED_OLDEST_SECONDS is outside 10..86400: below ten seconds a normal "
+                "offline recipient would page, above a day the alert arrives after the person."
+            )
+        return v
+
+    @field_validator("analytics_retention_days")
+    @classmethod
+    def _analytics_life(cls, v: int) -> int:
+        if not 30 <= v <= 3650:
+            raise ValueError(
+                "ANALYTICS_RETENTION_DAYS is outside 30..3650: shorter than a month cannot show a "
+                "trend, longer than ten years is not retention."
             )
         return v
 
@@ -463,6 +520,13 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.lower() in {"production", "prod"}
+
+    @property
+    def resolved_log_format(self) -> str:
+        """JSON in production, readable lines elsewhere, unless LOG_FORMAT names one."""
+        if self.log_format == "auto":
+            return "json" if self.is_production else "text"
+        return self.log_format
 
 
 @lru_cache

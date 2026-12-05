@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from app.core.logging import get_logger
+from app.services.analytics_store import dimensions_of, record as store_record
 
 logger = get_logger("analytics")
 
@@ -19,7 +20,9 @@ class LogAnalyticsBackend:
     keeping the abstraction honest (nothing pretends to reach a 3rd party)."""
 
     def track(self, event: str, user_id: str | None, props: dict[str, Any]) -> None:
-        logger.info("analytics event=%s user=%s props=%s", event, user_id or "anon", props)
+        # The journal is read by a developer, not joined to an account: the id the caller passed
+        # stays out of the line, and the dimensions are the same safe set the durable store keeps.
+        logger.info("analytics event=%s dimensions=%s", event, dimensions_of(props))
 
 
 class Event:
@@ -27,6 +30,7 @@ class Event:
     PROFILE_COMPLETED = "profile_completed"
     TEST_STARTED = "test_started"
     TEST_COMPLETED = "test_completed"
+    EMAIL_CONFIRMED = "email_confirmed"
     PROFILE_VIEWED = "profile_viewed"
     DISCOVERY_FEED = "discovery_feed"
     LIKE = "like"
@@ -58,10 +62,17 @@ class AnalyticsTracker:
     backend: AnalyticsBackend = field(default_factory=LogAnalyticsBackend)
 
     def track(self, event: str, user_id: str | None = None, **props: Any) -> None:
+        """Write the readable journal line. Kept synchronous because call sites are already past
+        their commit and the line is only a witness."""
         try:
             self.backend.track(event, user_id, {**props, "ts": datetime.now(timezone.utc).isoformat()})
         except Exception:  # analytics must never break the request path
             logger.warning("analytics backend failed for event=%s", event, exc_info=True)
+
+    async def record(self, event: str, **props: Any) -> None:
+        """Count this event in the process buffer; the flush loop makes it durable. No user id is
+        accepted here by design."""
+        store_record(event, **props)
 
 
 tracker = AnalyticsTracker()

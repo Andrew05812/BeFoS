@@ -675,6 +675,19 @@ null), `last_error` (String 120, null — **имя класса** исключе
 подтверждённой строки ничего не двигает; `delivered_at`/`read_at` ставятся один раз. Отзыв и
 растворение пары берут ряд за собой (`cancelled` / `CASCADE`).
 
+### `analytics_daily` — что случилось за день, без имён
+
+`day` (date PK), `event` (String 64 PK), `dimensions` (String 200 PK, по умолчанию `''`),
+`count` (bigint, по умолчанию 0), `updated_at` (timestamptz). Первичный ключ — вся строка,
+поэтому суточный инкремент это один `INSERT … ON CONFLICT DO UPDATE`, а чтение воронки —
+range scan по `day`. `dimensions` — канонический `key=value;…` из закрытого словаря
+(`invite_applied`, `cards`, `matched`, `valid`, `via`, `reason`, `audience`, `nearby`,
+`someone_preparing_here`, `can_widen_filters`, `waitlist_joined`, `count`, `categories`,
+`kind`). Идентификатора пользователя, пары, сообщения, адреса, города, текста или ответа
+теста в таблице нет — это агрегат, а не журнал людей. Ревизия `b9f2c7d4e6a1`, стадия 134.
+Срок хранения — `ANALYTICS_RETENTION_DAYS` (400), удаление раз в сутки по `day`; `downgrade`
+снимает только эту таблицу.
+
 ### `waitlist_entries`
 `id` (UUID PK), `user_id` (FK `users.id`, cascade, **UNIQUE** — `uq_waitlist_entry_account`),
 `city` (String 120, null), `cancelled_at` (timestamptz, null — снятая отметка), `notified_at`
@@ -686,16 +699,15 @@ null), `last_error` (String 120, null — **имя класса** исключе
 отдельным согласием; пока его не существует, ни один экран не обещает письмо
 (`docs/RELEASE.md` §11 пункт 10).
 
-Постоянный счёт этой стадии: пустая база `befos_s133mcnt`, поднятая `alembic upgrade head`,
-даёт `alembic check` «No new upgrade operations detected», а `pg_tables`/`pg_indexes` при
-`schemaname='public'` — **29 таблиц приложения и 89 их индексов** (плюс служебная `alembic_version` со своим pkey: `pg_tables`/`pg_indexes` без фильтра дают 30 и 90); после `downgrade d2f8a4c9b1e7` — 28 и 84 (29 и 85 с `alembic_version`),
-после обратного `upgrade head` — снова 30 и 90; после `downgrade base` остаётся только
-`alembic_version`, а повторный `upgrade head` возвращает 30 и 90. То есть ревизия приносит
-ровно одну таблицу (`message_deliveries`) и пять индексов: первичный ключ
-`message_deliveries_pkey`, уникальный `uq_message_delivery_message`, два объявленных в ревизии
-`ix_message_delivery_due` и `ix_message_delivery_recipient` и `ix_message_match_seq` на `messages`.
-Моделей, у которых есть `__tablename__`, 29 —
-`alembic check` пуст, заявленное и мигрированное совпадают.
+Счёт после стадии 134: пустая база `befos_s134mig`, поднятая `alembic upgrade head`,
+даёт `alembic check` «No new upgrade operations detected», а `information_schema`/`pg_indexes`
+при `schemaname='public'` — **30 таблиц приложения и 90 их индексов** (плюс служебная
+`alembic_version` со своим pkey: без фильтра 31 и 91). Стадия 133 приносит
+`message_deliveries` и пять индексов (`message_deliveries_pkey`, `uq_message_delivery_message`,
+`ix_message_delivery_due`, `ix_message_delivery_recipient`, `ix_message_match_seq`); стадия 134 —
+одну таблицу `analytics_daily` и её первичный ключ. `downgrade a7d3c6e1f9b2` оставляет 29 и 89
+(30 и 90 с `alembic_version`), повторный `upgrade head` возвращает 31 и 91; `downgrade base`
+оставляет только `alembic_version`. Моделей с `__tablename__` — 30.
 
 ## Пул и что он не покрывает
 

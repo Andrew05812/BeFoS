@@ -7,12 +7,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.api.observability import router as observability_router
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import get_logger, setup_logging
 from app.core.observability import RequestContextMiddleware
-from app.services import delivery_service
+from app.services import analytics_store, delivery_service
 from app.websocket.chat_ws import router as ws_router
 
 logger = get_logger(__name__)
@@ -24,8 +25,10 @@ async def lifespan(app: FastAPI):
     os.makedirs(settings.upload_dir, exist_ok=True)
     logger.info("BeFoS backend starting (env=%s)", settings.environment)
     await delivery_service.start()
+    await analytics_store.start()
     yield
     logger.info("BeFoS backend shutting down")
+    await analytics_store.shutdown()
     await delivery_service.shutdown()
 
 
@@ -64,6 +67,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)
+    app.include_router(observability_router)
     app.include_router(ws_router)
 
     os.makedirs(settings.upload_dir, exist_ok=True)

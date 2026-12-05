@@ -187,6 +187,7 @@ class TestService:
             )
         vector, category_scores = await self.recompute_profile(user_id)
         tracker.track(Event.TEST_COMPLETED, str(user_id), categories=len(category_scores))
+        await tracker.record(Event.TEST_COMPLETED, categories=len(category_scores))
         return {
             "categories": category_scores,
             "vector": vector,

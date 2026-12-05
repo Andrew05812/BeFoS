@@ -206,6 +206,16 @@ uvicorn app.main:app --reload --port 8000 --no-proxy-headers
 конфигурации. Демо-доступ при `DEMO_ENABLED=true` (значение по умолчанию): `demo@befos.app` /
 `Demo12345`.
 
+**Продукт видно.** У сервиса есть отдельные ответы на «жив ли процесс» (`/api/v1/health`),
+«готова ли база» (`/health/db`, `/health/ready`), «как дела у доставки» (`/health/delivery` со
+состояниями `healthy`/`degraded`/`unavailable`) и `/metrics` в формате Prometheus: запросы,
+статусы, задержка, пул PostgreSQL, очередь сообщений, возраст старейшего ожидания, сокеты.
+Метрики не содержат адресов, идентификаторов и тел сообщений, а в production закрыты
+`METRICS_TOKEN`. Логи в production — JSON с `request_id`, по которому запрос, ошибка и событие
+доставки читаются вместе. Каталог, пороги и правила — в [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md),
+действия при отказе — в [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md), копия и проверенное
+восстановление — в [`docs/BACKUP_RESTORE.md`](docs/BACKUP_RESTORE.md).
+
 Тесты, релизная сборка и разбор задержек — в
 [`docs/OPERATIONS.md`](docs/OPERATIONS.md) и [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 

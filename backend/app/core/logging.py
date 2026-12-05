@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sys
+from datetime import datetime, timezone
 
 from app.core.config import settings
 from app.core.context import request_id
@@ -49,6 +51,39 @@ class RequestIdFilter(logging.Filter):
         return True
 
 
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line, with the fields a collector can filter on.
+
+    `event` is the formatted message, so existing call sites keep their sentence and a log query
+    still finds it. `duration_ms`, `status`, `route`, `method` and `error_code` appear only when a
+    caller attached them; nothing is invented for a record that has no request behind it. The
+    filter above has already redacted credentials, and no formatter here adds a body, an address or
+    a token.
+    """
+
+    _OPTIONAL = ("event_name", "duration_ms", "status", "route", "method", "error_code")
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "level": record.levelname,
+            "service": "befos-backend",
+            "environment": settings.environment,
+            "logger": record.name,
+            "request_id": getattr(record, "request_id", "-"),
+            "event": record.getMessage(),
+        }
+        for name in self._OPTIONAL:
+            value = getattr(record, name, None)
+            if value is not None:
+                payload[name] = value
+        if record.exc_info:
+            # The traceback stays in the server log, beside its request id, and never enters an
+            # API response. It is formatted here rather than passed through the message.
+            payload["traceback"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
 def setup_logging() -> None:
     global _CONFIGURED
     if _CONFIGURED:
@@ -56,12 +91,15 @@ def setup_logging() -> None:
 
     level = logging.DEBUG if settings.debug else logging.INFO
     handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(
-        logging.Formatter(
-            fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(request_id)s | %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
+    if settings.resolved_log_format == "json":
+        handler.setFormatter(JsonFormatter())
+    else:
+        handler.setFormatter(
+            logging.Formatter(
+                fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(request_id)s | %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+            )
         )
-    )
     handler.addFilter(SensitiveFilter())
     handler.addFilter(RequestIdFilter())
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.analytics.tracker import Event, tracker
+from app.core import metrics
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models.chat import KIND_TEXT
 from app.repositories.activity_repo import ActivityRepository
@@ -151,6 +153,7 @@ class ChatService:
         await self.session.commit()
         if created:
             tracker.track(Event.MESSAGE_SENT, str(sender_id), match=str(match_id))
+            await tracker.record(Event.MESSAGE_SENT)
         # A line written a moment ago has been seen by nobody except the one who wrote it, and
         # the receipts it already carries are its author's own.
         return message_dto(msg, sender_id, is_read=False), created
@@ -232,7 +235,20 @@ class ChatService:
         caller can stand at without also holding the read.
         """
         up_to = lines[-1].message.seq if lines else None
-        return await self.repo.mark_read(match_id, user_id, up_to_seq=up_to)
+        inserted = await self.repo.mark_read(match_id, user_id, up_to_seq=up_to)
+        if inserted:
+            now = datetime.now(timezone.utc)
+            by_id = {line.message.id: line for line in lines}
+            for message_id in inserted:
+                line = by_id.get(message_id)
+                held_at = None if line is None else line.message.delivered_at
+                if held_at is not None:
+                    metrics.observe(
+                        "befos_delivery_delivered_to_read_seconds",
+                        max(0.0, (now - held_at).total_seconds()),
+                    )
+            metrics.inc("befos_delivery_reads_total", len(inserted))
+        return len(inserted)
 
     async def mark_delivered(
         self, match_id: uuid.UUID, user_id: uuid.UUID, message_ids: list[uuid.UUID]
@@ -245,11 +261,16 @@ class ChatService:
         client can forget about a retry.
         """
         await self._require_membership_for_write(match_id, user_id)
-        changed = await self.repo.mark_delivered(
-            match_id, user_id, message_ids
-        )
+        changed = await self.repo.mark_delivered(match_id, user_id, message_ids)
         await self.session.commit()
-        return [str(message_id) for message_id in changed]
+        now = datetime.now(timezone.utc)
+        for _, created_at in changed:
+            metrics.observe(
+                "befos_delivery_created_to_delivered_seconds",
+                max(0.0, (now - created_at).total_seconds()),
+            )
+        metrics.inc("befos_delivery_acks_total", len(changed))
+        return [str(message_id) for message_id, _ in changed]
 
     async def sync(
         self,
@@ -308,6 +329,6 @@ class ChatService:
 
     async def mark_read(self, match_id: uuid.UUID, user_id: uuid.UUID) -> int:
         await self._require_membership_for_write(match_id, user_id)
-        count = await self.repo.mark_read(match_id, user_id)
+        inserted = await self.repo.mark_read(match_id, user_id)
         await self.session.commit()
-        return count
+        return len(inserted)

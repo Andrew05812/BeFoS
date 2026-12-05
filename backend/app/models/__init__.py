@@ -30,6 +30,7 @@ from app.models.activity import Activity, ActivityPreference, Recommendation
 from app.models.plan import SharedPlan, SharedPlanMember
 from app.models.referral import Invitation, WaitlistEntry
 from app.models.token import AuthChallenge, RefreshToken
+from app.models.analytics import AnalyticsDaily
 
 __all__ = [
     "Base",
@@ -71,4 +72,5 @@ __all__ = [
     "AuthChallenge",
     "Invitation",
     "WaitlistEntry",
+    "AnalyticsDaily",
 ]

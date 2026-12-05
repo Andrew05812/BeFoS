@@ -304,6 +304,7 @@ class DiscoveryService:
         # that produced it is stored. Both have to survive this request.
         await self.session.commit()
         tracker.track(Event.DISCOVERY_FEED, str(viewer_id), cards=len(cards))
+        await tracker.record(Event.DISCOVERY_FEED, cards=len(cards))
         empty_answer = None
         if not cards:
             # The first page is the only one whose emptiness the person is *shown*: a short cursor
@@ -596,6 +597,7 @@ class DiscoveryService:
         if await self.social.is_blocked_either(viewer_id, target_id):
             raise NotFoundError("User not found.")
         tracker.track(Event.PROFILE_VIEWED, str(viewer_id), target=str(target_id))
+        await tracker.record(Event.PROFILE_VIEWED)
 
         if viewer_id == target_id:
             target_input = await self.compatibility.input_for(profile)

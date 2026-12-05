@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -49,7 +51,33 @@ async def health_db():
         await session.close()
     return {"status": "ok", "database": "connected"}
 
-@router.get("/health/delivery")
+@router.get("/health/ready", dependencies=[Depends(probe_rate_limit_dependency)])
+async def health_ready():
+    """Readiness: PostgreSQL can be borrowed and answers one short statement.
+
+    Kept apart from liveness on purpose. A container whose database is away must stop receiving
+    user traffic, but restarting its process would not bring PostgreSQL back and would only make
+    the outage noisier. The probe has a two-second budget: past that the answer is already «not
+    ready», and waiting for the pool's thirty seconds would turn a monitor into load.
+    """
+    session = AsyncSessionLocal()
+    try:
+        await asyncio.wait_for(checkout_connection(session), timeout=2.0)
+        await asyncio.wait_for(session.execute(text("SELECT 1")), timeout=2.0)
+    except Exception:
+        logger.warning("readiness probe failed")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "degraded", "state": "unavailable", "database": "unavailable"},
+        )
+    finally:
+        await session.close()
+    return {"status": "ready", "state": "healthy", "database": "connected"}
+
+
+@router.get(
+    "/health/delivery", dependencies=[Depends(probe_rate_limit_dependency)]
+)
 async def health_delivery() -> dict:
     """The delivery channel's own health: queue aggregates, and this process's worker.
 
@@ -71,10 +99,24 @@ async def health_delivery() -> dict:
         logger.exception("delivery probe failed")
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={"status": "degraded", "database": "unavailable"},
+            content={"status": "degraded", "state": "unavailable", "database": "unavailable"},
         )
     finally:
         await session.close()
+    # The queue is healthy while it drains faster than the threshold allows. Two independent
+    # signals: how many rows wait, and how long the oldest has waited. A worker that is not running
+    # on this process is degraded, not unavailable — the messages are still stored, and a client's
+    # next sync reads them — unless the operator disabled it on purpose.
+    state = "healthy"
+    if settings.delivery_worker_enabled and not worker_state["running"]:
+        state = "degraded"
+    if settings.delivery_worker_enabled and not worker_state["listener"]:
+        state = "degraded"
+    if metrics["pending"] >= settings.delivery_degraded_pending:
+        state = "degraded"
+    oldest = metrics["oldest_pending_seconds"]
+    if oldest is not None and oldest >= settings.delivery_degraded_oldest_seconds:
+        state = "degraded"
     worker = {
         "running": worker_state["running"],
         "listener": worker_state["listener"],
@@ -86,4 +128,4 @@ async def health_delivery() -> dict:
         # A class name, never an exception message: the same rule the queue row keeps.
         "last_error": worker_state["last_error"],
     }
-    return {"status": "ok", "delivery": metrics, "worker": worker}
+    return {"status": "ok", "state": state, "delivery": metrics, "worker": worker}
