@@ -12,7 +12,17 @@ import app.befos.core.diagnostics.ClientDiagnostics
 import kotlinx.serialization.Serializable
 
 sealed interface ApiResult<out T> {
-    data class Success<T>(val data: T) : ApiResult<T>
+    /**
+     * [fromCache] says where the rows came from, and it is the difference between an answer and
+     * a memory of one.
+     *
+     * It is true only when the network was asked and did not answer, and the value on screen is
+     * the last snapshot this device wrote. A screen that ignored it would be presenting last
+     * week's list as this morning's — which is the single thing an offline-capable app must not
+     * do to a person. It is never true of a write's answer: a cache cannot tell anyone that the
+     * server took their message.
+     */
+    data class Success<T>(val data: T, val fromCache: Boolean = false) : ApiResult<T>
 
     /**
      * [code] is the HTTP status, or the negative number this file invents for a failure that never
@@ -25,7 +35,9 @@ sealed interface ApiResult<out T> {
 }
 
 inline fun <T, R> ApiResult<T>.map(transform: (T) -> R): ApiResult<R> = when (this) {
-    is ApiResult.Success -> ApiResult.Success(transform(data))
+    // The origin travels with the rows: a mapped answer that forgot where it came from would let
+    // every caller downstream of `map` — which is every repository — present a snapshot as live.
+    is ApiResult.Success -> ApiResult.Success(transform(data), fromCache)
     is ApiResult.Error -> this
 }
 

@@ -1,5 +1,7 @@
 package app.befos.domain.model
 
+import kotlinx.serialization.Serializable
+
 data class Interest(
     val slug: String,
     val name: String,
@@ -372,6 +374,9 @@ data class Invite(
 data class InviteList(
     val invites: List<Invite>,
     val acceptedTotal: Int,
+    /** More doors stand behind this page; [nextCursor] is the only thing that reaches them. */
+    val hasMore: Boolean = false,
+    val nextCursor: String? = null,
 )
 
 data class InvitePreview(
@@ -505,6 +510,7 @@ data class PublicProfile(
     val sharedInterests: List<String>,
 )
 
+@Serializable
 data class MatchSummary(
     val matchId: String,
     val userId: String,
@@ -526,6 +532,7 @@ data class MatchSummary(
  * formed, and the screen then ordered them on the device — so the list had no ceiling and no way to
  * resume, and a reader who had been matched four hundred times paid four hundred rows for one open.
  */
+@Serializable
 data class MatchesPage(
     val matches: List<MatchSummary>,
     val truncated: Boolean,
@@ -589,14 +596,29 @@ data class SessionsPage(
  * that device acknowledges holding the line, and «прочитано» only when the chat was opened over
  * it. A frame that left this server says neither.
  */
+@Serializable
 enum class MessageStatus {
-    SENT, DELIVERED, READ;
+    SENT, DELIVERED, READ,
+
+    /**
+     * Stage 135. A line this device has written down and not yet got onto the wire.
+     *
+     * It is the only member of this enum the server never says: the three above are claims about
+     * the other phone, and this one is a claim about a queue. That is exactly why it belongs in
+     * the same place — a screen drawing one bubble needs one word for its footer, and inventing a
+     * separate flag beside the status would make "did the other device see it" and "did we even
+     * try yet" two mechanisms where there is one sentence.
+     */
+    QUEUED;
 
     companion object {
         fun of(wire: String?): MessageStatus? = when (wire) {
             "sent" -> SENT
             "delivered" -> DELIVERED
             "read" -> READ
+            // Never on the wire. `QUEUED` is decided on the device, from the transport's own
+            // answer, so a server that said it would be describing this phone's queue from
+            // somewhere it cannot see.
             else -> null
         }
     }
@@ -634,6 +656,7 @@ object MessageKinds {
  * than be filled in. `isLatest` is the whole conversation's answer, not the line's own, so an
  * older page can be shown as a promise its pair has already taken back.
  */
+@Serializable
 data class MessagePlan(
     val activityId: Int?,
     val activityTitle: String?,
@@ -644,6 +667,7 @@ data class MessagePlan(
     val isLatest: Boolean,
 )
 
+@Serializable
 data class Message(
     val id: String,
     val matchId: String,

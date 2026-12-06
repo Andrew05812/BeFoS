@@ -105,10 +105,11 @@ class ApiService(private val client: HttpClient) {
             setBody(InvitePreviewRequest(code))
         }
 
-    suspend fun myInvites(): ApiResult<InvitesDto> =
+    suspend fun myInvites(cursor: String? = null): ApiResult<InvitesDto> =
         client.apiCall {
             method = HttpMethod.Get
             url(endpoint("referrals"))
+            if (cursor != null) parameter("cursor", cursor)
         }
 
     suspend fun createInvite(): ApiResult<InviteDto> =
@@ -842,10 +843,11 @@ class ApiService(private val client: HttpClient) {
             url(endpoint("users/$userId/block"))
         }
 
-    suspend fun blockedUsers(): ApiResult<BlockedUsersDto> =
+    suspend fun blockedUsers(cursor: String? = null): ApiResult<BlockedUsersDto> =
         client.apiCall {
             method = HttpMethod.Get
             url(endpoint("users/me/blocks"))
+            if (cursor != null) parameter("cursor", cursor)
         }
 
     suspend fun report(userId: String, reason: String, details: String?): ApiResult<Unit> =

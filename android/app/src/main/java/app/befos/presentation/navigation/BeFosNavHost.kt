@@ -48,6 +48,11 @@ fun BeFosNavHost(navController: NavHostController) {
     // «Повторить» button that can never succeed — so the clear itself routes to login.
     LaunchedEffect(container) {
         container.tokenStore.signedOut.collect {
+            // Before anything that can return early. The snapshots this device kept belong to the
+            // account that just left, and a screen already sitting on the sign-in route is exactly
+            // the case where the early return would have skipped the wipe — leaving the previous
+            // person's conversations on a phone that a different person is now holding.
+            container.forgetIdentityData()
             if (navController.currentDestination?.route == Routes.AUTH) return@collect
             navController.navigate(Routes.AUTH) {
                 popUpTo(navController.graph.id) { inclusive = true }

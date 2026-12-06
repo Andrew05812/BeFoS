@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
@@ -18,7 +18,7 @@ from app.schemas.schemas import (
 )
 from app.services.chat_service import message_frame
 from app.services.delivery_service import note_framed
-from app.services.plan_service import PlanService
+from app.services.plan_service import PLANS_SHOWN, PlanService
 from app.websocket.manager import manager
 
 router = APIRouter(prefix="/plans", tags=["plans"])
@@ -39,17 +39,23 @@ async def _broadcast(match_id: uuid.UUID, events: list[dict]) -> None:
 
 @router.get("", response_model=PlanListResponse)
 async def list_plans(
+    limit: int = Query(default=PLANS_SHOWN, ge=1, le=PLANS_SHOWN),
+    cursor: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    """Every arrangement this person is in, across all their pairs — the screen of «Наши планы».
+    """One page of the arrangements this person is in, across all their pairs — «Наши планы».
 
     Projected from the pair's rows on read rather than served as the plan table last wrote it: an hour
     the other half moved since this screen was opened is shown as the rows say it now, so the list
-    cannot offer an agreement nobody holds.
+    cannot offer an agreement nobody holds. The projection still walks every pair — a plan's status is
+    a fact about both halves' rows, not about this page — while `next_cursor` bounds what leaves the
+    server, which is the half that grew with the account.
     """
     service = PlanService(session)
-    return PlanListResponse(plans=[PlanOut(**p) for p in await service.list_for_viewer(current_user.id)])
+    return PlanListResponse(
+        **await service.page_for_viewer(current_user.id, cursor=cursor, limit=limit)
+    )
 
 
 @pair_router.get("/{match_id}/plans", response_model=PlanListResponse)

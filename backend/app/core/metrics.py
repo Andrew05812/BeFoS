@@ -138,6 +138,12 @@ _SCENARIOS = (
     ("/matches/{id}/messages", "messages"),
     ("/matches/{id}/read", "read_receipt"),
     ("/matches", "matches"),
+    # Stage 135. Three lists that became pages this stage, and whose failures are product answers
+    # rather than infrastructure: a refused link on the block list or on «Наши планы» is a screen
+    # holding a frontier the server will not open, and folded into `status=422` alone it reads as
+    # somebody sending a bad request.
+    ("/users/me/blocks", "blocks"),
+    ("/plans", "plans"),
 )
 
 

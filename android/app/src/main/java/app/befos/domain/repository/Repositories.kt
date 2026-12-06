@@ -181,6 +181,15 @@ interface AuthRepository {
  */
 interface ReferralRepository {
     suspend fun invites(): ApiResult<InviteList>
+
+    /**
+     * One page of this account's doors behind `cursor`; a null cursor asks for the newest page.
+     *
+     * A default that answers the first page again, so a reader that knows only `invites()` still
+     * answers a page turn honestly: it hands back a list whose own `hasMore` says the walk is
+     * over, rather than throwing at a screen that asked.
+     */
+    suspend fun invitesPage(cursor: String?): ApiResult<InviteList> = invites()
     suspend fun createInvite(): ApiResult<Invite>
     suspend fun revokeInvite(invitationId: String): ApiResult<Unit>
     suspend fun previewInvite(code: String): ApiResult<InvitePreview>
@@ -412,6 +421,16 @@ interface ChatRepository {
 
     fun socket(matchId: String): Flow<ChatEvent>
     suspend fun sendTyping(matchId: String, typing: Boolean)
+
+    /**
+     * When this device last wrote this conversation down, or null when it never has.
+     *
+     * The companion of an answer the repository served from that memory: a screen that is about to
+     * tell a person «these words are from this device» owes them the age of the memory too, and an
+     * age it cannot name would be the same promise in weaker ink. Null is not an error — it is a
+     * build with no store, or a conversation nobody has opened on a working network yet.
+     */
+    suspend fun cachedAt(matchId: String): Long? = null
 }
 
 interface SafetyRepository {

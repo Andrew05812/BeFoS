@@ -109,7 +109,14 @@ fun ChatScreen(
     onOpenPartnerCard: () -> Unit,
 ) {
     val vm: ChatViewModel = beFosViewModel {
-        ChatViewModel(it.chatRepository, it.matchRepository, it.safetyRepository, matchId, initialDraft)
+        ChatViewModel(
+            it.chatRepository,
+            it.matchRepository,
+            it.safetyRepository,
+            matchId,
+            initialDraft,
+            it.outbox,
+        )
     }
     val state by vm.uiState.collectAsState()
     val reportState by vm.report.state.collectAsState()
@@ -283,6 +290,36 @@ fun ChatScreen(
                 )
             }
 
+            // Stage 135. What the screen is showing is from this device, not from the server —
+            // said once, quietly, over the words it is about. Naming the moment it was written is
+            // the difference between «нет сети» (a fact about the radio) and «сохранено в 14:32»
+            // (a fact about *these* lines), and only the second one tells a person whether to
+            // trust what they are reading.
+            if (state.fromCache) {
+                InlineNotice(
+                    text = offlineLine(state.cacheSavedAtEpochMs),
+                    modifier = Modifier
+                        .padding(horizontal = Spacing.gutter)
+                        .padding(bottom = Spacing.xs),
+                    isError = false,
+                )
+            }
+
+            // A line the person typed is on screen and the queue has stopped carrying it. It stays
+            // a bubble rather than vanishing — the words are theirs and a refusal is not a reason
+            // to take them off the thread — so the notice is what explains why it still sits there
+            // unsent, and its verb is the one that puts the operation back in the queue.
+            if (state.queueError != null) {
+                InlineNotice(
+                    text = state.queueError!!,
+                    modifier = Modifier
+                        .padding(horizontal = Spacing.gutter)
+                        .padding(bottom = Spacing.xs),
+                    actionLabel = "Повторить",
+                    onAction = vm::retryQueuedSends,
+                )
+            }
+
             if (state.messages.isNotEmpty() && state.historyError != null) {
                 InlineNotice(
                     text = state.historyError!! + " Часть сообщений за паузу могла не показаться.",
@@ -344,6 +381,60 @@ fun ChatScreen(
                             bottom = Spacing.xl,
                         ),
                     ) {
+                        // The thread's own top. It is a row rather than a bar above the list so
+                        // that it scrolls with the conversation and is drawn only when the reader
+                        // has actually walked up to it — the verb belongs to a person who is
+                        // looking for the beginning, not to a screen that opens at the bottom.
+                        if (state.hasOlder) {
+                            item(key = "older") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = Spacing.lg, bottom = Spacing.sm),
+                                    horizontalArrangement = Arrangement.spacedBy(
+                                        Spacing.sm,
+                                        Alignment.CenterHorizontally,
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (state.loadingOlder) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Text(
+                                            "Загружаем более ранние сообщения…",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    } else {
+                                        TextButton(onClick = vm::loadOlder) {
+                                            Text("Показать более ранние сообщения")
+                                        }
+                                    }
+                                }
+                                if (state.olderError != null) {
+                                    InlineNotice(
+                                        text = state.olderError!!,
+                                        modifier = Modifier.padding(bottom = Spacing.sm),
+                                        actionLabel = "Повторить",
+                                        onAction = vm::retryOlder,
+                                    )
+                                }
+                            }
+                        } else if (state.messages.isNotEmpty() && !state.loading) {
+                            item(key = "thread-start") {
+                                Text(
+                                    "Начало переписки",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = Spacing.lg, bottom = Spacing.xs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                            }
+                        }
                         itemsIndexed(state.messages, key = { _, message -> message.id }) { index, message ->
                             val previous = state.messages.getOrNull(index - 1)
                             // Consecutive messages from one person read as one block:
@@ -381,6 +472,15 @@ fun ChatScreen(
                                                 MessageStatus.READ -> "прочитано"
                                                 MessageStatus.DELIVERED -> "доставлено"
                                                 MessageStatus.SENT -> "отправлено"
+                                                // Stage 135. The one footer that is a claim about
+                                                // this device rather than about the other phone:
+                                                // the line is written down and the server has not
+                                                // been told. «не отправлено» is the same word for
+                                                // a line waiting on a network and one the server
+                                                // finally refused, because the screen's own words
+                                                // cannot tell them apart — the notice above the
+                                                // thread is the one that can.
+                                                MessageStatus.QUEUED -> "не отправлено"
                                                 // A line a server that predates the queue answered: its
                                                 // own receipt flag is the only word there is.
                                                 null -> if (message.isRead) "прочитано" else formatTime(message.createdAt)
@@ -403,6 +503,19 @@ fun ChatScreen(
             }
         }
     }
+}
+
+/** What the offline notice says, with the age of the memory it is about. */
+private fun offlineLine(savedAtEpochMs: Long?): String {
+    val saved = savedAtEpochMs?.let { stamp ->
+        runCatching {
+            java.time.Instant.ofEpochMilli(stamp)
+                .atZone(java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale("ru")))
+        }.getOrNull()
+    }
+    val base = "Нет сети. Показываем переписку, сохранённую на этом телефоне"
+    return if (saved == null) "$base." else "$base ($saved)."
 }
 
 /** Three soft pulsing dots in an incoming-shaped bubble. */

@@ -32,7 +32,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +40,7 @@ from app.analytics.tracker import Event, tracker
 from app.core.config import settings
 from app.core.exceptions import NotFoundError, RateLimitedError, ValidationError
 from app.core.logging import get_logger
+from app.core.page_cursor import INVITES, open_moment, seal_moment
 from app.models import Invitation, User
 
 logger = get_logger(__name__)
@@ -52,6 +53,12 @@ _INVITE_TTL_DAYS = 30
 # Personal links are not a growth channel to grind: this bounds both the doors a person may mint in
 # a day and (through the same constant) the accounts one inviter may be attributed in a day.
 _DAILY_INVITES = 20
+# How many doors one page of the inviter's own list answers with, and the ceiling the route lets a
+# caller ask for. The read used to stop at fifty rows without telling anyone it had stopped, so a
+# person who had invited for a year was reading a list that quietly was not theirs; the number is
+# now a page and `has_more` says whether the rest stands behind it. An unbounded page would be the
+# old bug with the sign turned around.
+INVITES_SHOWN = 50
 
 
 def _now() -> datetime:
@@ -151,20 +158,33 @@ class ReferralService:
 
         raise ValidationError("Не удалось создать ссылку. Попробуйте ещё раз.")
 
-    async def list_for(self, inviter: User) -> dict:
+    async def list_for(
+        self, inviter: User, *, cursor: str | None = None, limit: int = INVITES_SHOWN
+    ) -> dict:
+        """One page of this account's own doors, newest first, and the link to the page behind it.
+
+        The list used to stop at fifty rows and hand back a body with no way of saying there were
+        more, so the fiftieth invitation of a busy year looked like the last one the account had. The
+        frontier is now a sealed link over `(created_at, id)`, the same shape the taps, passes and
+        pairs already walk by, and `ix_invitations_inviter_created` is the index that carries the
+        order — the list was already sorted that way, it simply had no way to be asked again.
+        """
         now = _now()
-        rows = list(
-            (
-                await self.session.execute(
-                    select(Invitation)
-                    .where(Invitation.inviter_id == inviter.id)
-                    .order_by(Invitation.created_at.desc(), Invitation.id.desc())
-                    .limit(50)
+        before = open_moment(INVITES, inviter.id, cursor)
+        stmt = select(Invitation).where(Invitation.inviter_id == inviter.id)
+        if before is not None:
+            moment, row_id = before
+            stmt = stmt.where(
+                or_(
+                    Invitation.created_at < moment,
+                    and_(Invitation.created_at == moment, Invitation.id < row_id),
                 )
             )
-            .scalars()
-            .all()
-        )
+        stmt = stmt.order_by(
+            Invitation.created_at.desc(), Invitation.id.desc()
+        ).limit(limit + 1)
+        rows = list((await self.session.execute(stmt)).scalars().all())
+        shown = rows[:limit]
         accepted_total = (
             await self.session.execute(
                 select(func.count(Invitation.id)).where(
@@ -173,9 +193,19 @@ class ReferralService:
                 )
             )
         ).scalar_one()
+        # Sealed only when a page really ended short: a link handed out on the last page would name
+        # a frontier with nothing behind it, and the reader would turn once more to be told an empty
+        # list, which is the same lie the fifty-row cut told from the other end.
+        next_cursor = None
+        if len(rows) > limit and shown:
+            next_cursor = seal_moment(
+                INVITES, inviter.id, shown[-1].created_at, shown[-1].id
+            )
         return {
-            "invites": [self._out(row, now) for row in rows],
+            "invites": [self._out(row, now) for row in shown],
             "accepted_total": int(accepted_total),
+            "has_more": len(rows) > limit,
+            "next_cursor": next_cursor,
         }
 
     async def revoke(self, inviter: User, invitation_id: uuid.UUID) -> None:

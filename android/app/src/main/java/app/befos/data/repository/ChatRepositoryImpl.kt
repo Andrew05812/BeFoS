@@ -11,6 +11,8 @@ import app.befos.core.network.localizeBackendError
 import app.befos.core.network.map
 import app.befos.core.diagnostics.ClientDiagnostics
 import app.befos.data.mapper.toDomain
+import app.befos.data.offline.ChatSnapshot
+import app.befos.data.offline.OfflineStore
 import app.befos.data.remote.ApiService
 import app.befos.domain.model.Message
 import app.befos.domain.model.MessagePlan
@@ -37,6 +39,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -347,11 +350,27 @@ private const val BASE_BACKOFF_MS = 2_000L
 private const val MAX_BACKOFF_MS = 30_000L
 private const val MAX_TOKENLESS_DIALS = 6
 
+/**
+ * The transport's own word for "this never reached anything".
+ *
+ * It is the only answer a screen may trade for a memory of what the server once said. Every other
+ * failure is the server talking — a pair that dissolved, a session that ran out, a body that could
+ * not be read — and believing a cache over those would put last week's conversation in front of a
+ * person the server has just told something else.
+ */
+private const val TRANSPORT_FAILURE = -1
+
 class ChatRepositoryImpl(
     private val api: ApiService,
     private val client: HttpClient,
     private val tokenStore: TokenStore,
     private val scope: CoroutineScope,
+    /**
+     * Where this conversation is remembered between runs. Null in a build or a test that has no
+     * filesystem, in which case every read is a network read and the app simply has no offline
+     * face — the fallback path is never a failure, it is the absence of one feature.
+     */
+    private val offline: OfflineStore? = null,
 ) : ChatRepository {
 
     private val sockets = mutableMapOf<String, ChatSocket>()
@@ -360,12 +379,58 @@ class ChatRepositoryImpl(
         sockets.getOrPut(matchId) { ChatSocket(client, tokenStore, matchId, scope) }
     }
 
-    override suspend fun history(matchId: String, beforeId: String?): ApiResult<List<Message>> =
-        api.getMessages(matchId, beforeId = beforeId).map { page -> page.messages.map { it.toDomain() } }
+    private fun key(matchId: String) = "chat/$matchId"
+
+    /**
+     * Fold what the server just said into the device's memory of this conversation.
+     *
+     * Every path that learns a line goes through here — a page read, a reconnect's window, a
+     * successful send, and the socket's own frames — because a cache that is written on one of the
+     * four is a cache that goes stale in exactly the case somebody opens the chat offline after
+     * talking in it. Failures are swallowed on purpose: not being able to write a memory must not
+     * be able to fail the read that produced it.
+     */
+    private suspend fun remember(matchId: String, lines: List<Message>) {
+        val store = offline ?: return
+        if (lines.isEmpty()) return
+        val held = store.read(key(matchId), ChatSnapshot.serializer())?.value?.messages.orEmpty()
+        store.write(key(matchId), ChatSnapshot(ChatSnapshot.merge(held, lines)), ChatSnapshot.serializer())
+    }
+
+    /**
+     * What this device last knew of the conversation, or null when it knows nothing.
+     *
+     * Returned only when the network was asked and did not answer — never when the server refused,
+     * because a 404 for a dissolved pair is a fact about the conversation and a snapshot of it is
+     * not an argument against the server.
+     */
+    private suspend fun recall(matchId: String): List<Message>? =
+        offline?.read(key(matchId), ChatSnapshot.serializer())?.value?.messages
+
+    override suspend fun history(matchId: String, beforeId: String?): ApiResult<List<Message>> {
+        val result = api.getMessages(matchId, beforeId = beforeId)
+        if (result is ApiResult.Success) {
+            val lines = result.data.messages.map { it.toDomain() }
+            remember(matchId, lines)
+            return ApiResult.Success(lines, result.fromCache)
+        }
+        // Only the newest page has a snapshot to fall back to: it is the one the screen opens with,
+        // and a page further back is a thing the device asks for on purpose rather than the
+        // conversation it is trying to read. A server that *answered* — a dissolved pair, a session
+        // that ran out — is believed, because those are facts, not transport.
+        if (result is ApiResult.Error && result.code == TRANSPORT_FAILURE && beforeId == null) {
+            val held = recall(matchId)
+            if (held != null) return ApiResult.Success(held, fromCache = true)
+        }
+        return result.map { page -> page.messages.map { it.toDomain() } }
+    }
 
     override suspend fun send(matchId: String, body: String, clientMsgId: String?): ApiResult<Message> =
         api.sendMessage(matchId, body, clientMsgId).map { it.toDomain() }
-            .also { if (it is ApiResult.Error) ClientDiagnostics.recordSendFailure() }
+            .also {
+                if (it is ApiResult.Success) remember(matchId, listOf(it.data))
+                if (it is ApiResult.Error) ClientDiagnostics.recordSendFailure()
+            }
 
     override suspend fun sync(matchId: String, afterSeq: Long): ApiResult<MessageSync> {
         val result = api.syncMessages(matchId, afterSeq = afterSeq).map { page ->
@@ -375,7 +440,10 @@ class ChatRepositoryImpl(
                 hasMore = page.hasMore,
             )
         }
-        if (result is ApiResult.Error) ClientDiagnostics.recordSyncFailure()
+        when (result) {
+            is ApiResult.Success -> remember(matchId, result.data.messages)
+            is ApiResult.Error -> ClientDiagnostics.recordSyncFailure()
+        }
         return result
     }
 
@@ -395,7 +463,15 @@ class ChatRepositoryImpl(
     override suspend fun recall(matchId: String, messageId: String): ApiResult<Unit> =
         api.recallMessage(matchId, messageId)
 
-    override fun socket(matchId: String): Flow<ChatEvent> = socketFor(matchId).events
+    // The socket's own frames are remembered here rather than in the screen: a line that arrived
+    // while the phone had a network has to be on disk by the time the phone has none, and a screen
+    // that is closed when it arrives is exactly when the screen that opens offline would miss it.
+    override suspend fun cachedAt(matchId: String): Long? =
+        offline?.read(key(matchId), ChatSnapshot.serializer())?.savedAtEpochMs
+
+    override fun socket(matchId: String): Flow<ChatEvent> = socketFor(matchId).events.onEach { event ->
+        if (event is ChatEvent.IncomingMessage) remember(matchId, listOf(event.message))
+    }
 
     override suspend fun sendTyping(matchId: String, typing: Boolean) =
         socketFor(matchId).sendTyping(typing)

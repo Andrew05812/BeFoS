@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,8 +26,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +45,10 @@ import androidx.compose.ui.unit.dp
 import app.befos.core.designsystem.Elev
 import app.befos.core.designsystem.Motion
 import app.befos.core.designsystem.Spacing
+import app.befos.core.di.appContainer
+import app.befos.presentation.common.SyncStatusBar
+import app.befos.presentation.common.rememberLinkPhase
+import kotlinx.coroutines.launch
 import app.befos.presentation.discovery.DiscoveryScreen
 import app.befos.presentation.matches.MatchListScreen
 import app.befos.presentation.profile.ProfileScreen
@@ -75,6 +82,17 @@ fun MainScreen(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = Tab.entries
 
+    // The link and the queue are process-wide facts, so they are read from the process-wide
+    // objects rather than kept per screen — and the strip is drawn once, above whichever tab is
+    // open, because a person who lost the network in Discovery and opened Matches should read the
+    // same sentence in the same place rather than a second copy written twice.
+    val container = appContainer()
+    val online by container.networkMonitor.online.collectAsState()
+    val cameBackAt by container.networkMonitor.cameBackAtMs.collectAsState()
+    val outboxState by container.outbox.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val phase = rememberLinkPhase(online, cameBackAt, outboxState)
+
     Scaffold(
         bottomBar = {
             Row(
@@ -100,8 +118,15 @@ fun MainScreen(
         },
     ) { padding ->
         val contentModifier = Modifier.padding(padding)
-        when (tab) {
-            0 -> androidx.compose.foundation.layout.Box(contentModifier) {
+        Column(contentModifier.fillMaxSize()) {
+            SyncStatusBar(
+                phase = phase,
+                outbox = outboxState,
+                onRetry = { scope.launch { container.outbox.retryFailed() } },
+            )
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().weight(1f)) {
+            when (tab) {
+            0 -> androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 DiscoveryScreen(
                     onOpenMatch = onOpenChat,
                     onOpenProfile = onOpenProfile,
@@ -114,14 +139,14 @@ fun MainScreen(
                     onFinishOnboarding = onFinishOnboarding,
                 )
             }
-            1 -> androidx.compose.foundation.layout.Box(contentModifier) {
+            1 -> androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 MatchListScreen(
                     onOpenChat = onOpenChat,
                     onOpenPairProfile = onOpenPairProfile,
                     onGoDiscover = { tab = 0 },
                 )
             }
-            else -> androidx.compose.foundation.layout.Box(contentModifier) {
+            else -> androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 ProfileScreen(
                     onEdit = onEditProfile,
                     onSettings = onOpenSettings,
@@ -132,6 +157,8 @@ fun MainScreen(
                     onOpenMyLikes = onOpenMyLikes,
                     onLoggedOut = onLoggedOut,
                 )
+            }
+            }
             }
         }
     }

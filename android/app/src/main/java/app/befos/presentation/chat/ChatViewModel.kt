@@ -8,6 +8,10 @@ import app.befos.domain.model.MessageStatus
 import app.befos.domain.repository.ChatEvent
 import app.befos.domain.repository.ChatRepository
 import app.befos.domain.repository.MatchRepository
+import app.befos.data.offline.ApiOutboxExecutor
+import app.befos.data.offline.ChatSnapshot
+import app.befos.data.offline.Outbox
+import app.befos.data.offline.OutboxEntry
 import app.befos.domain.repository.SafetyRepository
 import app.befos.presentation.common.ReportForm
 import java.util.UUID
@@ -29,6 +33,33 @@ data class ChatUiState(
     val connected: Boolean = false,
     /** Stage 133. The socket is back and this screen is reading what it missed. */
     val syncing: Boolean = false,
+    /**
+     * Stage 135. These lines came from this device's own memory of the conversation, because the
+     * server could not be asked — not from a read that just happened.
+     *
+     * The one thing a screen must never do to a person is present a memory as an answer. This flag
+     * is what turns the header's quiet «нет сети» into a statement about *these* words rather than
+     * about the app in general.
+     */
+    val fromCache: Boolean = false,
+    /** When that memory was written, so the screen can say how old it is instead of not saying. */
+    val cacheSavedAtEpochMs: Long? = null,
+    /** More lines stand above the oldest one on screen — the verb that pulls them down. */
+    val hasOlder: Boolean = false,
+    /** An older page is on the wire; the lines already shown stay put while it waits. */
+    val loadingOlder: Boolean = false,
+    /** Why the page above the thread did not come. Kept apart from [historyError]: the conversation
+     * below it was read perfectly well, and a full-screen failure would say otherwise. */
+    val olderError: String? = null,
+    /**
+     * What the queue said when it finally gave up on a line this thread is still showing.
+     *
+     * Deliberately not [sendError]: that one is the composer's own answer to a tap that never
+     * left the device, and its notice promises the text is still in the field. This one is about
+     * a line that *was* written down, is still on screen, and needs the person's tap to go again —
+     * two different objects, so two different sentences and two different verbs.
+     */
+    val queueError: String? = null,
     val partnerName: String? = null,
     /**
      * Who the thread is with, taken from the same read that brings the name. A complaint has to name
@@ -65,6 +96,16 @@ data class ChatUiState(
     val gone: Boolean = false,
 )
 
+/**
+ * How many lines one page of history is.
+ *
+ * The server's page size for this door, mirrored here for exactly one decision: whether a page
+ * that came back means the thread has more above it. The answer's type carries the lines and not
+ * the server's own `has_more`, so the count is the honest stand-in — a page that returns fewer
+ * lines than were asked for is the beginning of the thread, whatever else is true.
+ */
+private const val HISTORY_PAGE = 50
+
 class ChatViewModel(
     private val chatRepository: ChatRepository,
     private val matchRepository: MatchRepository,
@@ -77,6 +118,13 @@ class ChatViewModel(
      * yet — `pendingAttempt` is still empty.
      */
     private val initialDraft: String? = null,
+    /**
+     * The durable queue of things this device owes the server. Null in the tests that are about
+     * everything a send does *except* leaving the device, in which case a send that cannot reach
+     * anything behaves exactly as it did before the queue existed: the text comes back to the
+     * composer and the refusal is named.
+     */
+    private val outbox: Outbox? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -104,12 +152,19 @@ class ChatViewModel(
 
     private var socketWasDown = false
 
+    /**
+     * Operations this screen has already reacted to, so one completion is one catch-up read and
+     * one notice rather than one per re-emission of a list that still holds the receipt.
+     */
+    private val settledSeen = mutableSetOf<String>()
+
     private var partnerJob: Job? = null
 
     init {
         loadHistory()
         observeSocket()
         loadPartner()
+        observeQueue()
     }
 
     /**
@@ -137,14 +192,24 @@ class ChatViewModel(
     private fun loadHistory() {
         viewModelScope.launch {
             when (val result = chatRepository.history(matchId)) {
-                is ApiResult.Success -> _uiState.update {
-                    it.copy(
+                is ApiResult.Success -> _uiState.update { state ->
+                    val held = state.messages.filter { it.id.startsWith(ChatSnapshot.LOCAL_PREFIX) }
+                    state.copy(
                         loading = false,
                         gone = false,
                         // The server's position first; a server that predates it leaves every seq
                         // at 0 ('the page is the order'), as does the first line until it is answered.
-                        messages = result.data.sortedWith(inOrder),
+                        // A line this device is still owed the network for is folded back in: a
+                        // read must not unmake a sentence the person has already seen on screen.
+                        messages = merge(result.data.sortedWith(inOrder), held),
                         historyError = null,
+                        fromCache = result.fromCache,
+                        // A page that came back short is the thread's beginning — that is what the
+                        // server's own `has_more` would say, and this answer's type does not carry
+                        // it. A full page only *suggests* more, so one tap may buy one empty
+                        // request; the short answer after it closes the verb for good.
+                        hasOlder = result.data.size >= HISTORY_PAGE,
+                        olderError = null,
                     )
                 }
                 // The read itself writes the receipt and tells the partner's socket, so a page
@@ -158,8 +223,56 @@ class ChatViewModel(
                     )
                 }
             }
+            if (_uiState.value.fromCache) {
+                // Only ever asked once the answer was already known to be a memory of one: the
+                // moment the screen says "these words are from this device" it owes the person the
+                // age of that memory too, and an unknown age would be the same promise in weaker ink.
+                _uiState.update { it.copy(cacheSavedAtEpochMs = chatRepository.cachedAt(matchId)) }
+            }
         }
     }
+
+    /**
+     * Pull down the lines above the ones on the screen.
+     *
+     * The conversation grows downward in the thread and *upward* in the reader's own history: the
+     * first page is the newest window, and everything older is asked for by naming the oldest line
+     * the device already holds. The lines already on screen stay exactly where they are — a page
+     * that arrived is appended above them by the same merge the first read uses, so a person in
+     * the middle of reading never watches the thread jump.
+     */
+    fun loadOlder() {
+        val state = _uiState.value
+        if (state.loadingOlder || state.loading) return
+        val anchor = state.messages.firstOrNull { !it.id.startsWith(ChatSnapshot.LOCAL_PREFIX) }
+            ?: return
+        _uiState.update { it.copy(loadingOlder = true, olderError = null) }
+        viewModelScope.launch {
+            when (val result = chatRepository.history(matchId, beforeId = anchor.id)) {
+                is ApiResult.Success -> _uiState.update { current ->
+                    val older = result.data.sortedWith(inOrder)
+                    current.copy(
+                        messages = merge(current.messages, older),
+                        loadingOlder = false,
+                        // A page that arrived is the pair answering for itself: whatever refused
+                        // the screen earlier, the rows it just handed over say the thread lives.
+                        gone = false,
+                        // A short page means the thread begins here and the verb goes away; a full
+                        // one leaves it standing so the reader can ask again.
+                        hasOlder = older.size >= HISTORY_PAGE,
+                    )
+                }
+                is ApiResult.Error -> _uiState.update {
+                    // The thread below keeps its place. One page above it did not arrive, and the
+                    // notice that says so is the only thing that changes — a full-screen failure
+                    // would claim the conversation itself could not be read.
+                    it.copy(loadingOlder = false, olderError = result.message)
+                }
+            }
+        }
+    }
+
+    fun retryOlder() = loadOlder()
 
     fun retryHistory() {
         // A thread that is already on screen keeps showing while its replacement is fetched:
@@ -180,7 +293,15 @@ class ChatViewModel(
                         if (!event.message.isOwn) {
                             val ids = listOf(event.message.id)
                             if (!chatRepository.acknowledgeOverSocket(matchId, ids)) {
-                                chatRepository.acknowledgeDelivered(matchId, ids)
+                                val ack = chatRepository.acknowledgeDelivered(matchId, ids)
+                                // Stage 135. The receipt is what moves the partner's bubble to
+                                // «доставлено», and a line that arrives with no network behind it
+                                // would leave that bubble standing at «отправлено» for as long as
+                                // the sender waits. The server answers a repeat with `delivered: 0`,
+                                // so writing it down costs nothing but the row it repeats.
+                                if (ack is ApiResult.Error && ack.code == TRANSPORT_FAILURE) {
+                                    queueReceipt(ids)
+                                }
                             }
                         }
                     }
@@ -334,6 +455,10 @@ class ChatViewModel(
         MessageStatus.READ -> 3
         MessageStatus.DELIVERED -> 2
         MessageStatus.SENT -> 1
+        // Below every server word: a line nobody has been told about cannot outrank one somebody
+        // has, and this rank is what stops a local echo from being treated as the newer truth
+        // when the server's own row for the same sentence finally arrives.
+        MessageStatus.QUEUED -> 0
         null -> if (line.isRead) 3 else 0
     }
 
@@ -464,7 +589,34 @@ class ChatViewModel(
                 }
                 // The attempt keeps its name: an unanswered send may have stored the message,
                 // and a retry under the same name is the difference between one copy and two.
-                is ApiResult.Error -> _uiState.update {
+                is ApiResult.Error -> if (result.code == TRANSPORT_FAILURE && outbox != null) {
+                    // Nothing reached the server, so nothing it holds can be contradicted by
+                    // trying again — and the person has already watched the line leave the
+                    // composer. It is written down first and sent later, which is the only
+                    // honest answer to a tap made in a lift: not «sent», not «failed», but owed.
+                    val entry = OutboxEntry(
+                        id = attempt.clientMsgId,
+                        kind = OutboxEntry.KIND_MESSAGE,
+                        matchId = matchId,
+                        payload = attempt.body,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                    )
+                    if (outbox.enqueue(entry)) {
+                        pendingAttempt = null
+                        _uiState.update { it.copy(sending = false) }
+                    } else {
+                        // The queue could not take it — a full disk, a store with no account to
+                        // write under. Saying so keeps the composer's own promise: the text comes
+                        // back to be sent by a hand that can.
+                        _uiState.update {
+                            it.copy(
+                                sending = false,
+                                draft = attempt.body,
+                                sendError = result.message,
+                            )
+                        }
+                    }
+                } else _uiState.update {
                     it.copy(sending = false, draft = attempt.body, sendError = result.message)
                 }
             }
@@ -473,6 +625,111 @@ class ChatViewModel(
 
     fun dismissSendError() {
         _uiState.update { it.copy(sendError = null) }
+    }
+
+    /**
+     * What this thread still owes the server, and what the server has said about it.
+     *
+     * The queue is the authority on which lines this device is still carrying, so the screen is
+     * drawn from it rather than keeping a second list of its own: a line is on screen as a
+     * waiting bubble exactly while its operation is `pending` or `syncing`, and it stops being
+     * one the moment the server answers — which is also when the catch-up read pulls in the row
+     * the server actually stored. One source, so a bubble cannot outlive the thing it stands for.
+     *
+     * `first` is what keeps a restart quiet. An operation that finished while the app was closed
+     * is still in the queue as a receipt, and reacting to it again would fire one catch-up read
+     * per retained row the first time a screen opens; the first emission only marks them known.
+     */
+    private fun observeQueue() {
+        val queue = outbox ?: return
+        var first = true
+        viewModelScope.launch {
+            queue.entries.collect { entries ->
+                val mine = entries.filter {
+                    it.kind == OutboxEntry.KIND_MESSAGE && it.matchId == matchId
+                }
+                // A line stays a waiting bubble for as long as its operation has not been
+                // answered — including one the queue has given up on. Removing it on a refusal
+                // would take the person's own sentence off the screen at the exact moment they
+                // most need to see it, and the notice below is what says why it is still there.
+                val waiting = mine.filter { it.status != OutboxEntry.STATUS_SYNCED }
+                val waitingIds = waiting.mapTo(HashSet()) { it.id }
+                val refused = mine.lastOrNull { it.status == OutboxEntry.STATUS_FAILED }
+                _uiState.update { state ->
+                    val held = state.messages.filter { line ->
+                        !line.id.startsWith(ChatSnapshot.LOCAL_PREFIX) ||
+                            line.id.removePrefix(ChatSnapshot.LOCAL_PREFIX) in waitingIds
+                    }
+                    val born = waiting
+                        .filter { entry -> held.none { it.id == echoId(entry) } }
+                        .map { entry -> echo(entry) }
+                    state.copy(
+                        messages = merge(held, born),
+                        queueError = refused?.let { it.failure ?: SEND_DID_NOT_GO },
+                    )
+                }
+                for (entry in mine) {
+                    if (entry.status != OutboxEntry.STATUS_SYNCED) continue
+                    // Reacted to once. The receipt of a send that finished while the app was
+                    // closed stays in the queue, and announcing it per emission would fire one
+                    // catch-up read per retained row the first time a screen opens.
+                    if (first || !settledSeen.add(entry.id)) continue
+                    // The server has it. The bubble this device drew was a promise about a row
+                    // that did not exist; the pair's own position is where that row is now, so the
+                    // catch-up the reconnect already uses brings it in and replaces the promise.
+                    fillGap(_uiState.value.messages.maxOfOrNull { it.seq } ?: 0L)
+                }
+                first = false
+            }
+        }
+    }
+
+    /** The id a queued operation's waiting bubble carries until the server answers for it. */
+    private fun echoId(entry: OutboxEntry): String = ChatSnapshot.LOCAL_PREFIX + entry.id
+
+    /**
+     * Write down a receipt this device could not hand over. No bubble for it and no status word:
+     * the person never tapped anything, and what is being kept is the *other* phone's claim that
+     * it is holding a line — a claim that costs nothing to repeat and nothing to drop, which is
+     * the whole reason it is allowed into the queue when a tap in the deck is not.
+     */
+    private fun queueReceipt(ids: List<String>) {
+        val queue = outbox ?: return
+        viewModelScope.launch {
+            queue.enqueue(
+                OutboxEntry(
+                    id = UUID.randomUUID().toString(),
+                    kind = OutboxEntry.KIND_DELIVERED,
+                    matchId = matchId,
+                    payload = ApiOutboxExecutor.receiptPayload(ids),
+                    createdAtEpochMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    private fun echo(entry: OutboxEntry): Message = Message(
+        id = echoId(entry),
+        matchId = matchId,
+        // No `sender_id`, because there is no row to have one yet: the field describes what the
+        // server stored, and nothing has. The bubble draws from `isOwn`, which is a fact about
+        // this device and needs no answer from anybody.
+        senderId = "",
+        body = entry.payload.orEmpty(),
+        createdAt = java.time.Instant.ofEpochMilli(entry.createdAtEpochMs).toString(),
+        isRead = false,
+        isOwn = true,
+        status = MessageStatus.QUEUED,
+    )
+
+    /** Put the lines the queue gave up on back in front of the person who wrote them. */
+    fun retryQueuedSends() {
+        _uiState.update { it.copy(queueError = null) }
+        viewModelScope.launch { outbox?.retryFailed() }
+    }
+
+    fun dismissQueueError() {
+        _uiState.update { it.copy(queueError = null) }
     }
 
     /**
@@ -504,3 +761,13 @@ class ChatViewModel(
  * that has run out as 401 — both can answer differently on the next read, so neither ends a thread.
  */
 private fun isEndOfThread(code: Int): Boolean = code == 404
+
+/**
+ * The transport's own word for "this never reached anything", and the only failure an operation
+ * may be queued from. Every other refusal is the server having read the message and answered it,
+ * and re-sending what was already answered is how one sentence becomes two.
+ */
+private const val TRANSPORT_FAILURE = -1
+
+/** What the notice says when the queue finally gave up on a line nobody else will carry. */
+private const val SEND_DID_NOT_GO = "Сообщение не отправилось. Нажмите, чтобы попробовать ещё раз."
