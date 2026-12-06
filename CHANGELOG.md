@@ -10150,10 +10150,12 @@ C печатается уже после него же. Финальным чи�
 Не проверено на устройстве: ручной проход авиарежимом — ограничение зафиксировано в
 [`docs/OFFLINE_SYNC.md`](docs/OFFLINE_SYNC.md) §8.
 
-**CI PR #166** (голова `536c726`, ран `47624355177`): `backend test suite` — **1412 passed,
-2 warnings** за 757.33 с, `live journey against the built image` — **409/409**, `mobile tests and
-debug build`, `schema matches the models`, `backend python`, dependency guard и CodeQL — все
-зелёные. Числа CI и локальные не смешиваются: детали и окна — в `docs/VERIFICATION.md`, стадия 135.
+**CI PR #166**: `backend test suite` — **1412 passed, 2 warnings** и `live journey against the
+built image` — **409/409** на обеих головах PR (`536c726` / ран `47624355177` — 757.33 с;
+финальная `9bb6303` / ран `47626505950` — 907.72 с), `mobile tests and debug build`,
+`schema matches the models`, `backend python`, dependency guard и CodeQL — все зелёные, и
+зелёный же пост-merge прогон `main` (`6088b13`, ран `47628950821`). Числа CI и локальные не
+смешиваются: детали и окна — в `docs/VERIFICATION.md`, стадия 135.
 
 ### 134. Продукт видно: health, метрики, structured logs и агрегаты без имён
 
