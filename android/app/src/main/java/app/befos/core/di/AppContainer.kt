@@ -100,7 +100,7 @@ class AppContainer(context: Context) {
     val authRepository: AuthRepository by lazy { AuthRepositoryImpl(api, tokenStore) }
     val profileRepository: ProfileRepository by lazy { ProfileRepositoryImpl(api) }
     val testRepository: TestRepository by lazy { TestRepositoryImpl(api) }
-    val discoveryRepository: DiscoveryRepository by lazy { DiscoveryRepositoryImpl(api) }
+    val discoveryRepository: DiscoveryRepository by lazy { DiscoveryRepositoryImpl(api, offlineStore) }
     val referralRepository: ReferralRepository by lazy { ReferralRepositoryImpl(api) }
 
     /**

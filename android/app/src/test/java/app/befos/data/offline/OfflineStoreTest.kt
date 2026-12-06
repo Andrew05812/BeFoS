@@ -8,6 +8,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -96,6 +97,27 @@ class OfflineStoreTest {
             File(root, accountA).listFiles()?.size ?: 0,
         )
         assertNull(store.rememberedAccountId())
+    }
+
+    @Test
+    fun `the refusal that arrives in a fresh process still takes the snapshots with it`() = runBlocking {
+        val store = OfflineStore(root, FakeTokens(accountA))
+        store.write("chat/1", listOf("привет"), ListSerializer(String.serializer()))
+        assertTrue(File(root, accountA).isDirectory)
+
+        // The process that wrote those files is gone. The next one is refused before it reads or
+        // writes anything — by then `TokenStore` is already cleared, so nothing in memory can say
+        // whose files those are, and answering «nobody» there is what left them on the phone.
+        val restarted = OfflineStore(root, FakeTokens(null))
+        restarted.wipeRememberedAccount()
+
+        assertEquals(
+            "the account that left is named by the directory itself, and its files stay",
+            0,
+            File(root, accountA).listFiles()?.size ?: 0,
+        )
+        assertNull(restarted.rememberedAccountId())
+        assertFalse("the name the wipe read is not left behind for the next one", File(root, ".last-account").exists())
     }
 
     @Test

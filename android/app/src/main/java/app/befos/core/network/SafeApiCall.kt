@@ -16,11 +16,13 @@ sealed interface ApiResult<out T> {
      * [fromCache] says where the rows came from, and it is the difference between an answer and
      * a memory of one.
      *
-     * It is true only when the network was asked and did not answer, and the value on screen is
-     * the last snapshot this device wrote. A screen that ignored it would be presenting last
-     * week's list as this morning's — which is the single thing an offline-capable app must not
-     * do to a person. It is never true of a write's answer: a cache cannot tell anyone that the
-     * server took their message.
+     * It is true when the value on screen is not what the server said to *this* request: the
+     * network was asked and did not answer, or it was never asked because the device still holds
+     * the page the server already gave it — the deck's `HeldDeck`, where asking again would have
+     * bought the *next* page and spent the one in hand. A screen that ignored the flag would be
+     * presenting last week's list as this morning's, which is the single thing an offline-capable
+     * app must not do to a person. It is never true of a write's answer: a cache cannot tell anyone
+     * that the server took their message.
      */
     data class Success<T>(val data: T, val fromCache: Boolean = false) : ApiResult<T>
 
@@ -47,6 +49,21 @@ inline fun <T> ApiResult<T>.onSuccess(action: (T) -> Unit): ApiResult<T> {
 }
 
 fun <T> ApiResult<T>.getOrNull(): T? = (this as? ApiResult.Success)?.data
+
+/**
+ * The write was refused because the record it named is not there any more: the person was deleted,
+ * hidden or blocked between the moment their card was handed out and the moment it was answered.
+ *
+ * Two things are read from the machine word rather than from the status, the same reason
+ * [Error.errorCode] exists at all. A bare 404 that reached us from something which is not this
+ * product's own envelope says nothing about *what* is missing, and a card that left the deck on that
+ * guess would be a card the viewer could not get back. And the refusal is not the kind a retry
+ * repairs — the same tap against the same person fails the same way for as long as they stay gone —
+ * so a screen that answered it by bringing the card back would pin the deck on a card no tap can
+ * clear.
+ */
+val ApiResult<*>.isGone: Boolean
+    get() = this is ApiResult.Error && code == 404 && errorCode == "not_found"
 
 @Serializable
 private data class ErrorDetailDto(

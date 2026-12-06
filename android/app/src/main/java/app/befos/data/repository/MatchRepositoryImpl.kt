@@ -21,10 +21,14 @@ import app.befos.domain.repository.MatchRepository
  * and keeping a walking list would mean rewriting a growing document on every page turn for rows
  * nobody has read on this device yet.
  *
- * What is never remembered here is the deck. A card is the server's answer about who is eligible
- * for *this* viewer right now, and re-offering it from a file would put a person in front of
- * somebody the rules have since excluded — which is a decision only the server is entitled to
- * make. Offline the deck says it cannot be read; the pairs a person already has stay readable.
+ * What is never remembered here is the deck's *next* card. A card is the server's answer about who
+ * is eligible for *this* viewer right now, and inventing one from a file would put a person in
+ * front of somebody the rules have since excluded — which is a decision only the server is
+ * entitled to make. The page the server already handed over is a different thing and lives in
+ * `HeldDeck`, beside the deck's own repository: there the device keeps the server's own answer
+ * until the viewer has answered it, because the server marks a card served at delivery and would
+ * spend the next page on every reopen. Offline no *new* card is ever read; the pairs a person
+ * already has stay readable.
  */
 class MatchRepositoryImpl(
     private val api: ApiService,

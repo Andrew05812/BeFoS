@@ -311,6 +311,7 @@ data class Universe(
     val story: List<String>,
 )
 
+@Serializable
 data class DiscoveryCard(
     val userId: String,
     val name: String,
