@@ -4307,6 +4307,13 @@ resolved graph` — pass. Числа CI и локальные не смешив�
   `Index Scan using uq_block_pair` по ведущей колонке (`0.260 мс`), сортировка ≤62 строк, 25 кБ.
   Это замер плана на стенде в шестьдесят строк, а не прогноз на миллионы: индексов стадия не
   добавляла и не добавлять не собиралась.
+- **CI.** PR #166, дерево `536c726`, прогон `47624355177`: `backend test suite` — **1412 passed,
+  2 warnings** за 757.33 с (0:12:37); `live journey against the built image` — **409 / 409**;
+  `mobile tests and debug build` — `BUILD SUCCESSFUL`, 1 м 17 с на тесты и 19 с на сборку;
+  `schema matches the models` — 35 с; `backend python` — 55 с; `no published flaw in either
+  resolved graph` — 1 м 24 с; `CodeQL` — 7 с. Все проверки зелёные. Числа CI и локальные не
+  смешиваются: 1412 локально и 1412 на раннере — это один и тот же код, но каждое число остаётся
+  привязанным к своей машине, своему окну и своему артефакту.
 - **Docs.** `docs/PAGINATION.md` и `docs/OFFLINE_SYNC.md` написаны по фактической реализации;
   `README.md` ведёт на оба, `CHANGELOG.md` несёт запись стадии 135, `API.md` — контракт трёх
   новых страниц, `ARCHITECTURE.md` — слой памяти и очереди, `DATABASE.md` — отсутствие миграций,
