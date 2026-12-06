@@ -568,8 +568,18 @@ class InviteOut(BaseModel):
 
 
 class InviteListOut(BaseModel):
+    """One page of the inviter's own doors, and the link to the doors behind it.
+
+    The body used to carry fifty rows and nothing else, so the fiftieth invitation of a busy year
+    read as the last one the account had. `next_cursor` resumes below the last row shown and is
+    absent exactly when the page ran to the end, which is the same bargain every other paged list in
+    this API makes with its reader.
+    """
+
     invites: list[InviteOut] = []
     accepted_total: int = 0
+    has_more: bool = False
+    next_cursor: str | None = None
 
 
 class WaitlistJoinRequest(BaseModel):
@@ -908,7 +918,17 @@ class PlanOut(BaseModel):
 
 
 class PlanListResponse(BaseModel):
+    """One page of a person's arrangements, newest first, and the link to the ones behind it.
+
+    The viewer-wide list used to answer with every plan of every pair the account was in, so the
+    screen's payload was whatever the account's social life had accumulated. `next_cursor` resumes
+    below the last card shown; the per-pair list below it is the same body with no page at all,
+    because one pair's arrangements are one pair's arrangements.
+    """
+
     plans: list[PlanOut]
+    has_more: bool = False
+    next_cursor: str | None = None
 
 
 class PlanDetailResponse(BaseModel):
@@ -961,7 +981,17 @@ class BlockedUserSummary(BaseModel):
 
 
 class BlockedUsersResponse(BaseModel):
+    """One page of the owner's own blocks, newest first, and the link to the rows behind it.
+
+    The body used to carry every row the account had ever written, so a list that only ever grows
+    was the one read whose price had no ceiling. `next_cursor` resumes below the last row shown and
+    is absent when the page reached the end; the same shape carries the answer to an unblock, which
+    repaints the first page rather than the whole account's history.
+    """
+
     blocked: list[BlockedUserSummary]
+    has_more: bool = False
+    next_cursor: str | None = None
 
 
 # ---------- Moderation ----------

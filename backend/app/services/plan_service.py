@@ -45,6 +45,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.analytics.tracker import Event, tracker
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.core.page_cursor import PLANS, open_moment, seal_moment
 from app.models import Activity, Match, SharedPlan, SharedPlanMember
 from app.models.base import utcnow
 from app.models.chat import (
@@ -90,6 +91,12 @@ _EMPTY = PreferenceLine(False, False, None, None, None)
 # stored row rather than recomputed, because the journal answers what changed and the pair's chat
 # already stands on whatever the last sync left here.
 _Hour = namedtuple("_Hour", "agreed pending")
+
+# How many arrangements one page of the «Наши планы» screen answers with. The body used to carry
+# every plan of every pair a person was in, which multiplies two things that both grow — the pairs a
+# person holds and the ideas each pair took up — so the screen's price grew with how sociable somebody
+# was rather than with anything they could see coming.
+PLANS_SHOWN = 30
 
 
 def _refuse_closed(plan: SharedPlan) -> None:
@@ -600,6 +607,10 @@ class PlanService:
         A pair that dissolved between the list of pairs and its own read is dropped rather than
         raised: `keep` answers 404 for it under the pair lock, and a person whose screen holds four
         other arrangements has no reason to learn about the fifth from an error that hides them all.
+
+        The order carries the row id as a tie-break, not the timestamp alone: two arrangements the
+        pair made in the same transaction share a `created_at`, and a list whose order a link has to
+        resume below cannot leave that tie to whatever order the pairs happened to arrive in.
         """
         plans: list[SharedPlan] = []
         for match in await self.social.list_matches_for_user(user_id):
@@ -608,8 +619,46 @@ class PlanService:
             except NotFoundError:
                 continue
         dto = await self._dto_many(plans, user_id)
-        dto.sort(key=lambda item: item["created_at"], reverse=True)
+        dto.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
         return dto
+
+    async def page_for_viewer(
+        self, user_id: uuid.UUID, *, cursor: str | None = None, limit: int = PLANS_SHOWN
+    ) -> dict:
+        """One page of the «Наши планы» list, and the link to the arrangements behind it.
+
+        The projection still reads every pair, and that is not a page that could be pushed into the
+        read: a plan's status is a function of both halves' rows, so a plan the reader has not
+        looked at yet still has to be brought up to date before it is offered to anybody — skipping
+        the sync to save a query is how the screen would offer an hour the pair has already moved.
+        What the link bounds is the answer: the cards that leave the server, which is the part that
+        grew with the account and the part the phone pays for.
+
+        The frontier is sealed over `(created_at, id)` of the last card shown, and a card born while
+        the reader walks sits above that frontier — it belongs to the next read of the newest page,
+        not to the walk in progress, which is the same bargain the deck and the tap lists hold.
+        """
+        rows = await self.list_for_viewer(user_id)
+        before = open_moment(PLANS, user_id, cursor)
+        if before is not None:
+            moment, row_id = before
+            # Compared as the same two strings the order was built from: the walk sorts on the
+            # card's own `id` text, so a boundary written in any other key would cut between two
+            # arrangements whose order the list itself states differently.
+            frontier = (moment, str(row_id))
+            rows = [
+                row
+                for row in rows
+                if (row["created_at"], row["id"]) < frontier
+            ]
+        page = rows[:limit]
+        has_more = len(rows) > limit
+        next_cursor = None
+        if has_more and page:
+            next_cursor = seal_moment(
+                PLANS, user_id, page[-1]["created_at"], uuid.UUID(page[-1]["id"])
+            )
+        return {"plans": page, "has_more": has_more, "next_cursor": next_cursor}
 
     async def detail(self, plan_id: uuid.UUID, user_id: uuid.UUID) -> dict:
         match, plan = await self._require_plan(plan_id, user_id)

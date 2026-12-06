@@ -23,11 +23,25 @@ import app.befos.domain.repository.ReferralRepository
  */
 class ReferralRepositoryImpl(private val api: ApiService) : ReferralRepository {
 
-    override suspend fun invites(): ApiResult<InviteList> =
-        api.myInvites().map { dto ->
+    override suspend fun invites(): ApiResult<InviteList> = page(null)
+
+    /**
+     * One page of this account's doors, newest first.
+     *
+     * The answer is never written to this device's storage, and that is not an oversight: it
+     * carries a live bearer code, and a code is a door — the one thing a snapshot on a phone a
+     * person might lose, lend or have stolen must not be. Everything else this app remembers for
+     * a journey without a network, this list does not.
+     */
+    override suspend fun invitesPage(cursor: String?): ApiResult<InviteList> = page(cursor)
+
+    private suspend fun page(cursor: String?): ApiResult<InviteList> =
+        api.myInvites(cursor).map { dto ->
             InviteList(
                 invites = dto.invites.map { it.toDomain() },
                 acceptedTotal = dto.acceptedTotal,
+                hasMore = dto.hasMore,
+                nextCursor = dto.nextCursor,
             )
         }
 

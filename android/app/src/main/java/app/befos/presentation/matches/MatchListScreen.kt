@@ -133,6 +133,15 @@ fun MatchListScreen(
                     // The list is still on screen, so nothing failed loudly. Without this line
                     // a pair that arrived while the refresh was down reads as a pair that
                     // never existed.
+                    // Stage 135. Said above the rows it is about, and only when it is true: the
+                    // network was asked and did not answer, so these are the pairs as of the last
+                    // time this phone could reach the server.
+                    if (state.fromCache) {
+                        InlineNotice(
+                            "Нет соединения. Показываем пары, сохранённые на этом устройстве.",
+                            isError = false,
+                        )
+                    }
                     state.refreshError?.let {
                         InlineNotice(it, actionLabel = "Повторить", onAction = vm::refreshSilently)
                     }

@@ -27,6 +27,7 @@ object ClientDiagnostics {
     private val socketDrops = AtomicLong()
     private val syncFailures = AtomicLong()
     private val sendFailures = AtomicLong()
+    private val lastSuccessAt = AtomicLong()
 
     /** A transport result: HTTP status, or -1 when the request never reached the server. */
     fun recordHttp(status: Int, elapsedMs: Long) {
@@ -39,9 +40,19 @@ object ClientDiagnostics {
             status == -2 -> decodeFailures.incrementAndGet()
             status in 500..599 -> serverErrors.incrementAndGet()
             status in 400..499 -> clientErrors.incrementAndGet()
-            status in 200..299 -> successes.incrementAndGet()
+            status in 200..299 -> {
+                successes.incrementAndGet()
+                // When the server last actually answered. The one number that separates "the
+                // radio is back" from "the backend is back": a link that returned and a first
+                // request still in flight are indistinguishable without it, and a screen that
+                // claimed otherwise would be describing a server it has not reached.
+                lastSuccessAt.set(System.currentTimeMillis())
+            }
         }
     }
+
+    /** When any request last came back 2xx, 0 if none has since the process started. */
+    fun lastSuccessAtMs(): Long = lastSuccessAt.get()
 
     fun recordSocketConnected() {
         socketConnects.incrementAndGet()
@@ -75,6 +86,7 @@ object ClientDiagnostics {
             "socketConnects" to socketConnects.get(),
             "socketDrops" to socketDrops.get(),
             "syncFailures" to syncFailures.get(),
+            "lastSuccessAtMs" to lastSuccessAt.get(),
             "sendFailures" to sendFailures.get(),
         )
     }

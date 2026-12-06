@@ -61,12 +61,19 @@ TAPS = "taps"
 INBOX = "inbox"
 PASSES = "passes"
 PAIRS = "pairs"
-DOORS = frozenset({DECK, TAPS, INBOX, PASSES, PAIRS})
+# Stage 135. Three lists that used to be read whole: the inviter's doors (which the server cut at
+# fifty and told nobody), the block list (which had no ceiling at all) and the plans of every pair a
+# person is in. Each walks newest-first by its own row, so each gets its own name — a link minted for
+# one of them is refused at the other two without either having to know the others' columns.
+INVITES = "invites"
+BLOCKS = "blocks"
+PLANS = "plans"
+DOORS = frozenset({DECK, TAPS, INBOX, PASSES, PAIRS, INVITES, BLOCKS, PLANS})
 
 # The two shapes a place comes in. The deck is ranked once and pages by that rank, so its frontier is
-# a number (`app/models/discovery.py`); the four gesture and pair lists are walked newest-first, so
-# theirs is a moment and the row's own id — the pair stage 54 proved necessary, because two rows a
-# microsecond apart sit on both sides of a boundary drawn through the timestamp alone.
+# a number (`app/models/discovery.py`); every other door here is walked newest-first, so its place is
+# a moment and the row's own id — the pair stage 54 proved necessary, because two rows a microsecond
+# apart sit on both sides of a boundary drawn through the timestamp alone.
 RANK_PREFIX = "rank"
 MOMENT_PREFIX = "moment"
 # The ceiling on a link's window number. The shortest life the settings allow is one minute and the

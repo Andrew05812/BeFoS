@@ -85,7 +85,10 @@ user/match/message id, IP, тело запроса или токен. Реест
 лишняя серия отбрасывается и считается в `befos_metrics_series_dropped_total`.
 
 Сценарии бизнес-ошибок: `registration`, `email_confirmation`, `account_recovery`, `discovery`,
-`invitations`, `waitlist`, `matches`, `messages`, `delivery_ack`, `read_receipt`. Это статические
+`invitations`, `waitlist`, `matches`, `messages`, `delivery_ack`, `read_receipt`, `blocks`,
+`plans`. Последние два — со Stage 135: их списки получили страницу, и отказ ссылки на этой
+странице (`422 broken_page_link`) теперь читается как продуктовый ответ, а не как чей-то
+некорректный запрос. Это статические
 имена, а не URL.
 
 ### 2.2. PostgreSQL и пул

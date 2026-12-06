@@ -3,10 +3,11 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.core.page_cursor import BLOCKS, open_moment, seal_moment
 from app.models import (
     ActivityPreference,
     AuthChallenge,
@@ -52,6 +53,12 @@ ERASED_BIRTH_DATE = date(1900, 1, 1)
 ERASED_GENDER = "erased"
 ERASED_DATING_GOAL = "erased"
 
+# How many blocked accounts one page of the block list answers with. The list used to read every
+# row the account had ever written, dressed each one against two more reads, and hand the whole
+# pile back — a block list is the one list in the product that only ever grows, so it was the
+# endpoint whose price was bounded by nothing but the person's patience for blocking.
+BLOCKS_SHOWN = 50
+
 
 class SafetyService:
     def __init__(self, session: AsyncSession) -> None:
@@ -77,8 +84,8 @@ class SafetyService:
             await manager.close_room(dissolved)
         return {"blocked": True, "user_id": str(blocked_id)}
 
-    async def unblock(self, blocker_id: uuid.UUID, blocked_id: uuid.UUID) -> list[dict]:
-        """Undo a block the caller placed, and answer with the list that is left.
+    async def unblock(self, blocker_id: uuid.UUID, blocked_id: uuid.UUID) -> dict:
+        """Undo a block the caller placed, and answer with the first page of what is left.
 
         The row goes under the same pair lock a block and a like take, so the three orders a
         person can cause — blocking, unblocking, liking — serialise instead of leaving a pair
@@ -86,10 +93,12 @@ class SafetyService:
 
         What comes back is the owner's list, not a boolean: the screen that asked has to paint
         the row the server actually holds after the removal, the same way the photograph row is
-        painted from the answer rather than from what the tap expected. Undoing a block returns
-        the person to the deck — the deck's anti-join stops excluding them — and does not
-        resurrect the match the block dissolved: that pair's chat was deleted, and a route that
-        quietly re-created it would be writing a relationship nobody agreed to.
+        painted from the answer rather than from what the tap expected. It is one page rather
+        than every row the account ever wrote, because the tap removed one row and an answer that
+        grew with the account instead of with the tap is the shape this list already had. Undoing
+        a block returns the person to the deck — the deck's anti-join stops excluding them — and
+        does not resurrect the match the block dissolved: that pair's chat was deleted, and a
+        route that quietly re-created it would be writing a relationship nobody agreed to.
         """
         if blocker_id == blocked_id:
             raise ValidationError("You cannot unblock yourself.")
@@ -99,22 +108,65 @@ class SafetyService:
             # route cannot be used to ask whether some other pair is blocked.
             raise NotFoundError("You have not blocked this user.")
         await self.session.commit()
-        return await self.list_blocked(blocker_id)
+        return await self.page(blocker_id)
+
+    async def page(
+        self, user_id: uuid.UUID, *, cursor: str | None = None, limit: int = BLOCKS_SHOWN
+    ) -> dict:
+        """One page of this account's own blocks, newest first, and the link to the rows behind it.
+
+        The order is the one the screen paints by and the one `uq_block_pair` already indexes the
+        leading column of — `(blocker_id, created_at DESC, id)` compared as a single key, which is
+        what lets the scan stop inside the boundary instead of reading every block to cut the page
+        in Python. A row whose owner has since erased their account dresses into nothing and is
+        skipped by the card pass; the link is still sealed from the row that was read, so a page
+        that shows fewer cards than it held cannot skip the ones behind it.
+        """
+        before = open_moment(BLOCKS, user_id, cursor)
+        rows = await self._blocked_rows(user_id, before=before, limit=limit + 1)
+        shown = rows[:limit]
+        cards = await self._dress(shown)
+        next_cursor = None
+        if len(rows) > limit and shown:
+            next_cursor = seal_moment(BLOCKS, user_id, shown[-1].created_at, shown[-1].id)
+        return {
+            "blocked": cards,
+            "has_more": len(rows) > limit,
+            "next_cursor": next_cursor,
+        }
 
     async def list_blocked(self, user_id: uuid.UUID) -> list[dict]:
-        """The rows this account wrote into `blocks`, newest first, as cards it can recognise.
+        """Every row this account wrote into `blocks`, newest first, as cards it can recognise.
 
         The read is one-way on purpose: a row where this account is the blocked side belongs to
-        the other person's list and is not this account's to see.
+        the other person's list and is not this account's to see. It has no page because its one
+        caller is the account's own export, and a document that carries a page of a person's
+        blocks while saying it carries their blocks is the same lie the fifty-row list told.
         """
-        stmt = (
-            select(Block.blocked_id, Block.created_at)
-            .where(Block.blocker_id == user_id)
-            # `created_at` alone is not an order: two taps in the same second give two rows with
-            # one timestamp, and the list would then shuffle between two reads of the same state.
-            .order_by(Block.created_at.desc(), Block.id.desc())
+        return await self._dress(await self._blocked_rows(user_id, before=None, limit=None))
+
+    async def _blocked_rows(self, user_id: uuid.UUID, *, before, limit: int | None):
+        """The raw `(id, blocked_id, created_at)` rows of one account's blocks, in page order."""
+        stmt = select(Block.id, Block.blocked_id, Block.created_at).where(
+            Block.blocker_id == user_id
         )
-        rows = list((await self.session.execute(stmt)).all())
+        if before is not None:
+            moment, row_id = before
+            stmt = stmt.where(
+                or_(
+                    Block.created_at < moment,
+                    and_(Block.created_at == moment, Block.id < row_id),
+                )
+            )
+        # `created_at` alone is not an order: two taps in the same second give two rows with
+        # one timestamp, and the list would then shuffle between two reads of the same state.
+        stmt = stmt.order_by(Block.created_at.desc(), Block.id.desc())
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return list((await self.session.execute(stmt)).all())
+
+    async def _dress(self, rows) -> list[dict]:
+        """The rows as cards the screen can recognise, dropping the ones no profile answers for."""
         if not rows:
             return []
         ids = [row.blocked_id for row in rows]

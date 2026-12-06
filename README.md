@@ -236,6 +236,8 @@ assets/     материалы страницы
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | слои, движки, жизнь сокета, Android-разбиение |
 | [`docs/API.md`](docs/API.md) | каждый эндпоинт с контрактом ответов |
 | [`docs/DATABASE.md`](docs/DATABASE.md) | схема, индексы, арифметика пула |
+| [`docs/PAGINATION.md`](docs/PAGINATION.md) | какие списки листаются, как устроена ссылка на страницу и какие — специально нет |
+| [`docs/OFFLINE_SYNC.md`](docs/OFFLINE_SYNC.md) | что телефон помнит без сети, чем подтверждены пять состояний связи и что стоит в очереди |
 | [`docs/USER_FLOWS.md`](docs/USER_FLOWS.md) | маршруты клиента и пользовательские сценарии |
 | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | развёртывание, резервные копии, лимитер за прокси |
 | [`SECURITY.md`](SECURITY.md) | что держится проверками и что оставлено открытым намеренно |

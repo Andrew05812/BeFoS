@@ -819,13 +819,25 @@ def _build_paths():
         # The screen of «Наши планы», priced by the handler the route dispatches. The service behind
         # it walks every pair the reader is in and runs the projection once per pair, so this row is
         # a price in pairs rather than in cards shown — the shape stage 49 measured for the list of
-        # pairs and for the same reason: no route of the family caps the walk. The reader arrives from
-        # the context, the way `get_current_user` hands it over, and the arrangements the page shows
-        # are written by `_seed_arrangements` outside the window: without that seed the row prices the
-        # empty box (`s119_gap.json`: 150.4 мс, 41 statements, no plan on the stand at all).
+        # pairs and for the same reason: the projection cannot be cut at the page, only the answer
+        # can, and stage 135 gave the answer a page while leaving the walk where it was. The reader
+        # arrives from the context, the way `get_current_user` hands it over, and the arrangements the
+        # page shows are written by `_seed_arrangements` outside the window: without that seed the
+        # row prices the empty box (`s119_gap.json`: 150.4 мс, 41 statements, no plan on the stand
+        # at all).
+        #
+        # `limit` and `cursor` are named for the reason `liked_list` gives: a harness calling a
+        # FastAPI handler directly hands back the `Query(...)` descriptor, not the value it declares,
+        # and the first page is the one the device reads when it opens the screen.
         from app.api.v1.plans import list_plans as list_plans_route
+        from app.services.plan_service import PLANS_SHOWN
 
-        return await list_plans_route(current_user=ctx["viewer_user"], session=session)
+        return await list_plans_route(
+            current_user=ctx["viewer_user"],
+            session=session,
+            limit=PLANS_SHOWN,
+            cursor=None,
+        )
 
     async def plan_hour_move(session, ctx):
         from app.api.v1.plans import offer_hour as offer_hour_route

@@ -64,11 +64,32 @@ def test_the_view_model_keeps_the_status_that_ends_a_thread() -> None:
 def test_a_thread_that_was_read_again_is_not_left_ended() -> None:
     """A page that arrives is the pair answering for itself; the ended state cannot outlive it."""
     vm = _read(CHAT_VM)
-    reads = re.findall(r"is ApiResult\.Success -> .*?\n(?:.*?\n){0,12}?\s{16}\}", vm)
-    clearing = [block for block in reads if "gone = false" in block]
-    assert len(clearing) >= 2, (
-        "only one of the two thread reads takes the ended state back: a gap page that arrives "
-        "after a refusal would leave a live thread drawn as a closed one"
+    # The unit is the *read*, not a line count. The first version of this guard stopped thirteen
+    # lines after `is ApiResult.Success ->`, which measured the length of a block rather than what
+    # it does: stage 135 put the page fields and their reasons into `loadHistory()` and the same
+    # window stopped recognising a read it had always seen, without a line of behaviour changing.
+    # One arm per thread read — `history` (first page), `history` (older page) and `sync` (the gap
+    # a socket page left) — each read taken to the arm that answers it, each arm required to take
+    # the ended state back. Same indentation in the lookahead, so a `when` nested inside a read
+    # cannot cut its own arm in half; and the count below is of reads, so adding a fourth read
+    # that forgets this fails here rather than on a phone showing a live thread as a closed one.
+    # `finditer`, not `findall`: the pattern carries a group for the back-reference, and `findall`
+    # would hand back that group's indent instead of the arm it bounds.
+    reads = [
+        match.group(0)
+        for match in re.finditer(
+            r"when \(val result = chatRepository\.(?:history|sync)\([^)]*\)\).*?\n"
+            r"(?P<indent>[ ]+)is ApiResult\.Success ->.*?"
+            r"(?=^(?P=indent)(?:is ApiResult|else ->))",
+            vm,
+            re.S | re.M,
+        )
+    ]
+    assert reads, "ChatViewModel has no thread read this guard can see at all"
+    uncleared = [read for read in reads if "gone = false" not in read]
+    assert not uncleared, (
+        f"{len(uncleared)} of {len(reads)} thread reads never takes the ended state back: a page "
+        "that arrives after a refusal would leave a live thread drawn as a closed one"
     )
 
 

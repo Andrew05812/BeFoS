@@ -19,11 +19,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import app.befos.core.designsystem.AppButton
 import app.befos.core.designsystem.AppButtonVariant
 import app.befos.core.designsystem.AppCard
@@ -34,6 +38,11 @@ import app.befos.core.designsystem.Spacing
 import app.befos.core.designsystem.rememberHaptics
 import app.befos.core.di.beFosViewModel
 import app.befos.domain.model.Invite
+import app.befos.presentation.common.PageTailRow
+import app.befos.presentation.common.PageTailWords
+import app.befos.presentation.common.PAGE_PREFETCH_PX_DP
+import app.befos.presentation.common.pageTail
+import app.befos.presentation.common.shouldAskForMoreByPixels
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -86,12 +95,32 @@ fun ReferralsScreen(onBack: () -> Unit) {
         )
     }
 
+    val scrollState = rememberScrollState()
+
+    // Reaching the end of what the screen holds is the reader asking for the rest; the gate closes
+    // while a page is on the wire, so the ask cannot fire twice. A list short enough not to overflow
+    // has already reached its end, so it asks too, and stops once the doors are taller than the screen.
+    val prefetchPx = with(LocalDensity.current) { PAGE_PREFETCH_PX_DP.dp.toPx() }.toInt()
+    val shouldAskForMore by remember(prefetchPx) {
+        derivedStateOf {
+            shouldAskForMoreByPixels(
+                canLoadMore = state.canLoadMore,
+                maxScroll = scrollState.maxValue,
+                scroll = scrollState.value,
+                prefetchPx = prefetchPx,
+            )
+        }
+    }
+    LaunchedEffect(shouldAskForMore) {
+        if (shouldAskForMore) vm.loadMore()
+    }
+
     Scaffold(topBar = { AppTopBar(title = "Пригласить друга", onBack = onBack) }) { padding ->
         Column(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .navigationBarsPadding()
                 .padding(horizontal = Spacing.gutter, vertical = Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(Spacing.xxl),
@@ -216,9 +245,29 @@ fun ReferralsScreen(onBack: () -> Unit) {
                     }
                 }
             }
+
+            // Below every door the screen has, whatever it is: the walk's own words about what
+            // stands behind them, and the verb that goes and gets it. It renders nothing when the
+            // list is whole, so an account with three links never reads a sentence about paging.
+            PageTailRow(
+                tail = pageTail(state.walk()),
+                moreError = state.moreError,
+                words = INVITES_TAIL_WORDS,
+                onRepeat = vm::retryMore,
+                onReread = vm::load,
+            )
         }
     }
 }
+
+private val INVITES_TAIL_WORDS = PageTailWords(
+    loading = "Догружаю ваши ссылки…",
+    moreAvailable = "Ссылок больше, чем стоит на этом списке. Остальные подтянутся сами, " +
+        "когда вы дойдёте до конца.",
+    waitingForReread = "Ссылок больше, чем стоит на этом списке. Перечитайте его, и обход " +
+        "пойдёт дальше.",
+    end = "Дальше ваших ссылок нет.",
+)
 
 @Composable
 private fun ActiveInviteCard(

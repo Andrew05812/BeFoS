@@ -1398,6 +1398,88 @@ def observability_journey(c: httpx.Client, tok_a: str, uid_a: str, stamp: str) -
           "134: the analytics page names no address")
 
 
+def pagination_journey(c: httpx.Client, ha: dict, stamp: str) -> None:
+    """Stage 135. A list that only grows is turned through a page at a time.
+
+    Two things are measured here against the live server rather than against a handler: that the
+    block list — which used to answer every row the account had ever written — now answers a page
+    and names the page behind it, and that the link naming that page is *sealed* to the account
+    that was issued it and to the door that minted it. The second half is the part a unit test
+    cannot show, because it is a property of two requests made by two different callers.
+    """
+    probes: list[tuple[str, str, dict]] = []
+    for slot in (1, 2):
+        email = f"e2e.page.{slot}.{stamp}@befosmail.com"
+        account = register_account(c, email)
+        token = account["tokens"]["access_token"]
+        confirm_account(c, email, token)
+        probes.append((email, account["user"]["id"], {"Authorization": f"Bearer {token}"}))
+
+    for email, uid, _probe_headers in probes:
+        blocked = c.post(f"{BASE}/users/{uid}/block", headers=ha)
+        check(blocked.status_code == 200, f"135: the reader blocks {email}", str(blocked.status_code))
+
+    first = c.get(f"{BASE}/users/me/blocks", params={"limit": 1}, headers=ha)
+    body = first.json() if first.status_code == 200 else {}
+    check(first.status_code == 200 and len(body.get("blocked", [])) == 1
+          and body.get("has_more") is True and bool(body.get("next_cursor")),
+          "135: one row of the block list is a page, and it names the page behind it",
+          f"{first.status_code} {str(body)[:180]}")
+    link = body.get("next_cursor")
+
+    second = c.get(f"{BASE}/users/me/blocks", params={"limit": 1, "cursor": link},
+                   headers=ha) if link else first
+    sbody = second.json() if second.status_code == 200 else {}
+    check(second.status_code == 200 and len(sbody.get("blocked", [])) == 1
+          and sbody.get("has_more") is False and sbody.get("next_cursor") is None,
+          "135: the second page ends the list and is handed no link to turn",
+          f"{second.status_code} {str(sbody)[:180]}")
+
+    served = [row["user_id"] for row in body.get("blocked", []) + sbody.get("blocked", [])]
+    check(sorted(served) == sorted(uid for _e, uid, _h in probes),
+          "135: two pages of one row each reach both accounts exactly once, with no repeat and no gap",
+          str(len(set(served))) + " of " + str(len(served)))
+
+    # A link is a place in one reader's history under one door's name. Carried to another account
+    # or to another list, it is refused with the same sentence a mangled one gets — a refusal that
+    # named the half which failed would be a probe for the signing rule.
+    wrong_reader = c.get(f"{BASE}/users/me/blocks", params={"limit": 1, "cursor": link},
+                         headers=probes[0][2])
+    wrong_door = c.get(f"{BASE}/referrals", params={"limit": 1, "cursor": link}, headers=ha)
+    for label, response in (("the account it was not issued to", wrong_reader),
+                            ("the list it was not minted for", wrong_door)):
+        payload = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
+        check(response.status_code == 422
+              and payload.get("error", {}).get("code") == "broken_page_link",
+              f"135: a page link is refused for {label}", f"{response.status_code} {str(payload)[:140]}")
+
+    for limit in (0, -1, 500):
+        refused = c.get(f"{BASE}/users/me/blocks", params={"limit": limit}, headers=ha)
+        check(refused.status_code == 422, f"135: a page size of {limit} is refused as input",
+              str(refused.status_code))
+
+    # The invitation list used to stop at fifty rows with nothing in the body to say so.
+    invites = c.get(f"{BASE}/referrals", params={"limit": 1}, headers=ha)
+    ibody = invites.json() if invites.status_code == 200 else {}
+    check(invites.status_code == 200 and "has_more" in ibody and "next_cursor" in ibody
+          and (ibody.get("has_more") is False) == (ibody.get("next_cursor") is None),
+          "135: the invitation page says whether doors stand behind it, and never in half a voice",
+          f"{invites.status_code} {str(ibody)[:180]}")
+
+    # And the answer is the account's own: a stranger reads its own empty block list.
+    stranger = c.get(f"{BASE}/users/me/blocks", headers=probes[0][2])
+    check(stranger.status_code == 200 and stranger.json().get("blocked") == [],
+          "135: the block page answers only with the reader's own rows",
+          str(stranger.status_code) + " " + str(stranger.json())[:120])
+
+    # Unblock what was blocked, so the stand is left as it was found.
+    for _email, uid, _probe_headers in probes:
+        c.delete(f"{BASE}/users/{uid}/block", headers=ha)
+    for email, _uid, probe_headers in probes:
+        gone = c.delete(f"{BASE}/users/me", headers=probe_headers)
+        check(gone.status_code == 200, f"the page probe {email} is deleted", str(gone.status_code))
+
+
 def main() -> int:
     c = httpx.Client(timeout=30.0, trust_env=False)
     stamp = int(time.time())
@@ -2191,6 +2273,7 @@ def main() -> int:
     # 11d. a line that arrives while the peer's app is closed: storage, cursor, statuses, ack.
     delivery_journey(c, ha, hb, match_id, stamp)
     observability_journey(c, tok_a, uid_a, stamp)
+    pagination_journey(c, ha, stamp)
     stranger_map = c.get(f"{BASE}/matches/{match_id}/universe",
                          headers={"Authorization": f"Bearer {tok_c}"}).status_code
     check(stranger_map == 404, "the map is not open to a stranger", str(stranger_map))

@@ -522,6 +522,11 @@ data class InviteDto(
 data class InvitesDto(
     val invites: List<InviteDto> = emptyList(),
     @SerialName("accepted_total") val acceptedTotal: Int = 0,
+    // Stage 135. The server used to cut this list at fifty rows and say nothing about the
+    // fifty-first, so a person who had been inviting for a year read a list that was not theirs
+    // and had no way to ask for the rest. These two fields are the way.
+    @SerialName("has_more") val hasMore: Boolean = false,
+    @SerialName("next_cursor") val nextCursor: String? = null,
 )
 
 /** Whether a code opens a door; the body names no inviter, by contract. */
@@ -942,6 +947,11 @@ data class BlockedUserDto(
 @Serializable
 data class BlockedUsersDto(
     val blocked: List<BlockedUserDto> = emptyList(),
+    // Stage 135. The block list used to be read whole and handed back whole — the one list in the
+    // product whose price grew with nothing but how often somebody blocks. These two fields are
+    // the page the server now sends and the key to the page behind it.
+    @SerialName("has_more") val hasMore: Boolean = false,
+    @SerialName("next_cursor") val nextCursor: String? = null,
 )
 
 @Serializable

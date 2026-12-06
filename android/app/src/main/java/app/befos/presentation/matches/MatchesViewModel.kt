@@ -47,6 +47,14 @@ data class MatchesUiState(
      */
     val dissolveNotice: String? = null,
     val dissolveNoticeIsError: Boolean = false,
+    /**
+     * Stage 135. These rows are this device's memory of the pair list rather than an answer that
+     * just arrived: the network was asked and did not answer.
+     *
+     * Said out loud because a list that reads as current and is not, is the one way an
+     * offline-capable screen can mislead a person about the very thing they came to check.
+     */
+    val fromCache: Boolean = false,
 ) {
     val isEmpty: Boolean get() = !loading && error == null && matches.isEmpty()
 
@@ -89,6 +97,7 @@ class MatchesViewModel(private val matchRepository: MatchRepository) : ViewModel
                         loadingMore = false,
                         moreError = null,
                         moreErrorCode = "",
+                        fromCache = result.fromCache,
                     )
                 }
                 is ApiResult.Error -> _uiState.update {

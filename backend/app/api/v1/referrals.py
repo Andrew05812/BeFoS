@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
@@ -27,7 +27,7 @@ from app.schemas.schemas import (
     InvitePreview,
     InvitePreviewRequest,
 )
-from app.services.referral_service import ReferralService
+from app.services.referral_service import INVITES_SHOWN, ReferralService
 
 router = APIRouter(
     tags=["referrals"], dependencies=[Depends(auth_rate_limit_dependency)]
@@ -68,17 +68,29 @@ async def create_invite(
 @router.get("/referrals", response_model=InviteListOut)
 async def list_invites(
     response: Response,
+    limit: int = Query(default=INVITES_SHOWN, ge=1, le=INVITES_SHOWN),
+    cursor: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    """The account's own doors, newest first, and how many of them somebody walked through.
+    """One page of the account's own doors, newest first, and the link to the doors behind it.
 
     No invited account appears here: `accepted_total` is a count of this account's own rows, the
     same fact the list carries, and the row stops at the moment it was spent. The answer carries
-    live bearer codes, so no cache between the server and the screen may keep it.
+    live bearer codes, so no cache between the server and the screen may keep it — which is also why
+    this one list is the one the phone refuses to keep for a journey without a network.
+
+    The read used to hand back fifty rows and stop, with nothing in the body to say the fifty-first
+    existed. `next_cursor` resumes below the last row the page showed, and a broken or aged link is
+    the same `BAD_CURSOR` refusal every other door gives, because a link that cannot be opened is a
+    fact about the link rather than about this list.
     """
     response.headers["Cache-Control"] = "no-store"
-    return InviteListOut(**await ReferralService(session).list_for(current_user))
+    return InviteListOut(
+        **await ReferralService(session).list_for(
+            current_user, cursor=cursor, limit=limit
+        )
+    )
 
 
 @router.delete("/referrals/{invitation_id}", status_code=204)

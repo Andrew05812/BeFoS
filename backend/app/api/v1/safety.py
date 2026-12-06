@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,8 +11,8 @@ from app.core.database import get_session
 from app.core.exceptions import RateLimitedError
 from app.core.rate_limit import report_budget_available
 from app.models import User
-from app.schemas.schemas import BlockedUserSummary, BlockedUsersResponse
-from app.services.safety_service import SafetyService
+from app.schemas.schemas import BlockedUsersResponse
+from app.services.safety_service import BLOCKS_SHOWN, SafetyService
 
 router = APIRouter(tags=["safety"])
 
@@ -43,18 +43,27 @@ async def unblock_user(
     session: AsyncSession = Depends(get_session),
 ):
     service = SafetyService(session)
-    blocked = await service.unblock(current_user.id, user_id)
-    return BlockedUsersResponse(blocked=[BlockedUserSummary(**row) for row in blocked])
+    return BlockedUsersResponse(**await service.unblock(current_user.id, user_id))
 
 
 @router.get("/users/me/blocks", response_model=BlockedUsersResponse)
 async def list_blocked_users(
+    limit: int = Query(default=BLOCKS_SHOWN, ge=1, le=BLOCKS_SHOWN),
+    cursor: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
+    """One page of this account's own blocks, newest first, and the link to the rows behind it.
+
+    Nothing outside this account's own rows can reach the read — a row where the caller is the
+    blocked half belongs to somebody else's list — and the link is sealed to the account that was
+    issued it, so a cursor pasted from another session answers the same refusal every other door
+    gives rather than somebody else's boundary.
+    """
     service = SafetyService(session)
-    blocked = await service.list_blocked(current_user.id)
-    return BlockedUsersResponse(blocked=[BlockedUserSummary(**row) for row in blocked])
+    return BlockedUsersResponse(
+        **await service.page(current_user.id, cursor=cursor, limit=limit)
+    )
 
 
 @router.post("/users/{user_id}/report", status_code=200)

@@ -473,7 +473,16 @@ async def test_a_stranger_cannot_revoke_somebody_elses_link(client: AsyncClient)
     strangers = (
         await client.get(REFERRALS, headers=auth_headers(stranger["token"]))
     ).json()
-    assert strangers == {"invites": [], "accepted_total": 0}
+    # Stage 135: the list answers with a page and the link to the page behind it, so the exact body
+    # carries those two fields now. An empty account is handed no link at all — a cursor over nothing
+    # would name a frontier with no rows behind it, and a screen that turned once on it would be told
+    # an empty list twice rather than that it had reached the end.
+    assert strangers == {
+        "invites": [],
+        "accepted_total": 0,
+        "has_more": False,
+        "next_cursor": None,
+    }
 
 
 async def test_an_invitation_cannot_invite_its_own_account(client: AsyncClient, session):
