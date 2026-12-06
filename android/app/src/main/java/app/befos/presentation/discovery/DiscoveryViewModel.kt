@@ -3,6 +3,7 @@ package app.befos.presentation.discovery
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.befos.core.network.ApiResult
+import app.befos.core.network.isGone
 import app.befos.domain.model.DiscoveryCard
 import app.befos.domain.model.DiscoveryEmpty
 import app.befos.domain.model.LikeOutcome
@@ -175,12 +176,31 @@ class DiscoveryViewModel(
                         advance()
                     }
                 }
-                is ApiResult.Error -> _uiState.update {
-                    it.copy(
-                        busy = false,
-                        error = "$ANSWER_NOT_RECORDED ${result.message}",
-                        rejectedCard = card.userId,
-                    )
+                is ApiResult.Error -> {
+                    if (result.isGone) {
+                        // The person this card named is gone — deleted, hidden or blocked since the
+                        // card was handed out — so there is nothing for the card to come back to, and
+                        // keeping it would pin the deck on a card no tap can clear. The card leaves
+                        // with the server's own words beside it, and the deck runs on to what is left.
+                        forget(card.userId)
+                        _uiState.update { state ->
+                            state.copy(
+                                busy = false,
+                                rejectedCard = null,
+                                // Over a deck that still has cards these words say why one vanished;
+                                // over an empty one they would claim a load failure where nothing
+                                // failed, so they are said only beside a deck that can hold them.
+                                error = result.message.takeIf { state.cards.isNotEmpty() },
+                            )
+                        }
+                        maybeFetchMore()
+                    } else _uiState.update {
+                        it.copy(
+                            busy = false,
+                            error = "$ANSWER_NOT_RECORDED ${result.message}",
+                            rejectedCard = card.userId,
+                        )
+                    }
                 }
             }
         }
@@ -196,12 +216,31 @@ class DiscoveryViewModel(
                     _uiState.update { it.copy(busy = false, rejectedCard = null) }
                     advance()
                 }
-                is ApiResult.Error -> _uiState.update {
-                    it.copy(
-                        busy = false,
-                        error = "$ANSWER_NOT_RECORDED ${result.message}",
-                        rejectedCard = card.userId,
-                    )
+                is ApiResult.Error -> {
+                    if (result.isGone) {
+                        // The person this card named is gone — deleted, hidden or blocked since the
+                        // card was handed out — so there is nothing for the card to come back to, and
+                        // keeping it would pin the deck on a card no tap can clear. The card leaves
+                        // with the server's own words beside it, and the deck runs on to what is left.
+                        forget(card.userId)
+                        _uiState.update { state ->
+                            state.copy(
+                                busy = false,
+                                rejectedCard = null,
+                                // Over a deck that still has cards these words say why one vanished;
+                                // over an empty one they would claim a load failure where nothing
+                                // failed, so they are said only beside a deck that can hold them.
+                                error = result.message.takeIf { state.cards.isNotEmpty() },
+                            )
+                        }
+                        maybeFetchMore()
+                    } else _uiState.update {
+                        it.copy(
+                            busy = false,
+                            error = "$ANSWER_NOT_RECORDED ${result.message}",
+                            rejectedCard = card.userId,
+                        )
+                    }
                 }
             }
         }
@@ -231,10 +270,19 @@ class DiscoveryViewModel(
 
     private fun advance() {
         _uiState.update { state -> state.copy(index = state.index + 1) }
-        // Fetch more when nearing the end of the loaded page.
-        if (_uiState.value.index >= _uiState.value.cards.size - 3 && _uiState.value.cards.isNotEmpty()) {
-            fetchMore()
-        }
+        maybeFetchMore()
+    }
+
+    /**
+     * Ask for the page after the one on screen when the deck is within three cards of its end — or
+     * has run out of them, which is how a card the server no longer has leaves the deck: the slot it
+     * sat in closes, and when that slot was the last one, the next page is what stands in for it.
+     * [fetchMore] still refuses a second request while one is in flight and a deck that said it was
+     * over, so an empty deck asks once and settles wherever the answer puts it.
+     */
+    private fun maybeFetchMore() {
+        val state = _uiState.value
+        if (state.cards.isEmpty() || state.index >= state.cards.size - 3) fetchMore()
     }
 
     /**

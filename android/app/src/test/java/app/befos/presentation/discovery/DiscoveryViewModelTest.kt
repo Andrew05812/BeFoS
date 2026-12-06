@@ -515,4 +515,60 @@ class DiscoveryViewModelTest {
         // A fact this client can state without the server: the cards it was given were answered.
         assertTrue(vm.uiState.value.reviewedAllLoaded)
     }
+
+    @Test
+    fun `a card the server no longer has leaves the deck instead of coming back`() = runTest {
+        coEvery { repo.feed(any(), any()) } returns pageOf("a", "b")
+        coEvery { repo.like("a") } returns
+            ApiResult.Error(404, "Этого здесь нет — возможно, анкету или чат удалили.", "not_found")
+
+        val vm = DiscoveryViewModel(repo, safety, answered, referrals)
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+        vm.like()
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+
+        // The person is gone, so there is nothing for the card to come back to — and a card that
+        // always came back would pin the deck on somebody no tap can clear. It leaves with the
+        // server's own words beside it, the card behind it takes the slot, and the deck stays awake.
+        assertEquals("b", vm.uiState.value.current?.userId)
+        assertEquals(listOf("b"), vm.uiState.value.cards.map { it.userId })
+        assertNull(vm.uiState.value.rejectedCard)
+        assertFalse(vm.uiState.value.busy)
+        assertEquals("Этого здесь нет — возможно, анкету или чат удалили.", vm.uiState.value.error)
+    }
+
+    @Test
+    fun `the same refusal from a pass clears the card as well`() = runTest {
+        coEvery { repo.feed(any(), any()) } returns pageOf("a", "b")
+        coEvery { repo.pass("a") } returns
+            ApiResult.Error(404, "Этого здесь нет — возможно, анкету или чат удалили.", "not_found")
+
+        val vm = DiscoveryViewModel(repo, safety, answered, referrals)
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+        vm.pass()
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("b", vm.uiState.value.current?.userId)
+        assertNull(vm.uiState.value.rejectedCard)
+        assertFalse(vm.uiState.value.busy)
+        assertEquals("Этого здесь нет — возможно, анкету или чат удалили.", vm.uiState.value.error)
+    }
+
+    @Test
+    fun `a 404 without the machine word keeps the card`() = runTest {
+        coEvery { repo.feed(any(), any()) } returns pageOf("a", "b")
+        coEvery { repo.like("a") } returns ApiResult.Error(404, "Профиль не найден")
+
+        val vm = DiscoveryViewModel(repo, safety, answered, referrals)
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+        vm.like()
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+
+        // A status alone says nothing about *what* is missing: some 404s come from something that is
+        // not this product's answer about a person at all. Without the envelope's own word the card
+        // the viewer can still retry stays exactly where she left it.
+        assertEquals("a", vm.uiState.value.current?.userId)
+        assertEquals("a", vm.uiState.value.rejectedCard)
+        assertTrue(vm.uiState.value.error!!.contains("Профиль не найден"))
+    }
 }
