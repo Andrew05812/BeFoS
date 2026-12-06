@@ -4307,13 +4307,24 @@ resolved graph` — pass. Числа CI и локальные не смешив�
   `Index Scan using uq_block_pair` по ведущей колонке (`0.260 мс`), сортировка ≤62 строк, 25 кБ.
   Это замер плана на стенде в шестьдесят строк, а не прогноз на миллионы: индексов стадия не
   добавляла и не добавлять не собиралась.
-- **CI.** PR #166, дерево `536c726`, прогон `47624355177`: `backend test suite` — **1412 passed,
-  2 warnings** за 757.33 с (0:12:37); `live journey against the built image` — **409 / 409**;
-  `mobile tests and debug build` — `BUILD SUCCESSFUL`, 1 м 17 с на тесты и 19 с на сборку;
-  `schema matches the models` — 35 с; `backend python` — 55 с; `no published flaw in either
-  resolved graph` — 1 м 24 с; `CodeQL` — 7 с. Все проверки зелёные. Числа CI и локальные не
-  смешиваются: 1412 локально и 1412 на раннере — это один и тот же код, но каждое число остаётся
-  привязанным к своей машине, своему окну и своему артефакту.
+- **CI.** PR #166. Первый прогон — дерево `536c726`, ран `47624355177`: `backend test suite` —
+  **1412 passed, 2 warnings** за 757.33 с (0:12:37); `live journey against the built image` —
+  **409 / 409**; `mobile tests and debug build` — `BUILD SUCCESSFUL`, 1 м 17 с на тесты и 19 с на
+  сборку; `schema matches the models` — 35 с; `backend python` — 55 с; `no published flaw in either
+  resolved graph` — 1 м 24 с; `CodeQL` — 7 с. После документации CI голова стала `9bb6303`, и
+  именно её ран и есть опубликованный: ран `47626505950` (голова `9bb6303`) — `backend test suite`
+  **1412 passed, 2 warnings** за 907.72 с (0:15:07), окно 08:10:39…08:26:17 UTC, `live journey`
+  **409 / 409** за 11 м 39 с, `mobile tests and debug build` — 2 м 49 с, `schema matches the
+  models` — 33 с, `no published flaw in either resolved graph` — 51 с; ран `47626506968` —
+  `backend python` 1 м 20 с и `CodeQL` 3 с. Слияние — squash-коммит `bb9a8a2`; пост-merge прогон
+  `main` (дерево `6088b13`, ран `47628950821`) тоже зелёный: `backend test suite` 10 м 43 с,
+  `live journey` 11 м 50 с, `mobile` 1 м 10 с, `schema` 28 с, dependency guard 54 с; `CodeQL` на
+  этом коммите не запускался — пути workflow (`backend/**`) его не задевают, а зелёный `CodeQL`
+  стоит на голове PR и на merge-коммите `bb9a8a2`. Ран `47628025102` на самом merge-коммите
+  `backend test suite` и `live journey` показал `cancelled` — их вытеснил прогон на `6088b13`,
+  и это вытеснение, а не падение. Все проверки зелёные. Числа CI и локальные не смешиваются: 1412
+  локально и 1412 на раннере — это один и тот же код, но каждое число остаётся привязанным к
+  своей машине, своему окну и своему артефакту.
 - **Docs.** `docs/PAGINATION.md` и `docs/OFFLINE_SYNC.md` написаны по фактической реализации;
   `README.md` ведёт на оба, `CHANGELOG.md` несёт запись стадии 135, `API.md` — контракт трёх
   новых страниц, `ARCHITECTURE.md` — слой памяти и очереди, `DATABASE.md` — отсутствие миграций,
