@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -207,6 +208,12 @@ private fun DiscoveryContent(
     val haptics = rememberHaptics()
     val dragX = remember(card.userId) { Animatable(0f) }
     val density = LocalDensity.current
+    // Stage 137. Every block around the deck grows on a narrow screen with large system text —
+    // the header, the action row, the hint, the nav — and the deck is the one that gives up the
+    // space, because it is the only child sized by `weight`. That line is the largest of them and
+    // the only one carrying nothing the labelled buttons do not already say, so it is the one to
+    // drop when the card would otherwise be squeezed under its own overlay.
+    val crampedDeck = LocalConfiguration.current.screenWidthDp <= 320 || density.fontScale > 1.2f
     val flyDistance = with(density) { 1000.dp.toPx() }
     var cardWidthPx by remember { mutableFloatStateOf(0f) }
     // Threshold follows the card, not a hardcoded pixel count: on a 320dp screen the
@@ -382,13 +389,15 @@ private fun DiscoveryContent(
                 Icon(Icons.Filled.PersonOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
             }
         }
-        Text(
-            text = "Свайп вправо — нравится · нажмите карточку, чтобы увидеть профиль",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (!crampedDeck) {
+            Text(
+                text = "Свайп вправо — нравится · нажмите карточку, чтобы увидеть профиль",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (state.error != null) {
             InlineNotice(state.error!!)
         }
@@ -513,10 +522,11 @@ private fun CardOverlay(card: DiscoveryCard, onOpenProfile: () -> Unit, onReport
                 .padding(
                     start = Spacing.xl,
                     end = Spacing.xl,
-                    bottom = Spacing.xxl,
-                    // The scrim needs less air on a short card: every dp here is a dp
-                    // the editorial block climbs toward the score badge.
-                    top = if (cramped) Spacing.xxl else Spacing.huge,
+                    // Stage 137. The scrim needs less air on a short card: the block is anchored
+                    // to the bottom, so a dp of padding is a dp the name climbs back into the
+                    // action rail above it. Cramped takes the least air the corner can read with.
+                    bottom = if (cramped) Spacing.lg else Spacing.xxl,
+                    top = if (cramped) Spacing.lg else Spacing.huge,
                 ),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm),
         ) {
@@ -550,7 +560,10 @@ private fun CardOverlay(card: DiscoveryCard, onOpenProfile: () -> Unit, onReport
             // Hierarchy: person → compatibility → identity → interests → explanation.
             // The chips used to sit under the explanation sentence, which buried the
             // concrete shared ground under a summary of it.
-            if (card.interests.isNotEmpty()) {
+            // Stage 137. The sentence below already names every shared interest, so on a card
+            // squeezed to 320dp with large text the chips are the copy, not the content: they go,
+            // and the block climbs down far enough to clear the action rail in the corner above.
+            if (card.interests.isNotEmpty() && !cramped) {
                 val shown = card.interests.take(chipLimit)
                 val hidden = card.interests.size - shown.size
                 FlowRow(

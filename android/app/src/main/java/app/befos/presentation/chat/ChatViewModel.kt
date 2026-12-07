@@ -327,8 +327,13 @@ class ChatViewModel(
                         loadPartner()
                     }
                     is ChatEvent.Typing -> _uiState.update { it.copy(otherTyping = event.typing) }
+                    // Stage 137. The footer the author reads is drawn from `status`, so the receipt
+                    // has to move that word too: a flag without the word leaves «доставлено» on a
+                    // line the pair has already opened, and only a reopen would ever correct it.
                     is ChatEvent.Read -> _uiState.update { st ->
-                        st.copy(messages = st.messages.map { if (it.isOwn) it.copy(isRead = true) else it })
+                        st.copy(messages = st.messages.map {
+                            if (it.isOwn) it.copy(isRead = true, status = MessageStatus.READ) else it
+                        })
                     }
                     is ChatEvent.Recalled -> drop(event.messageId)
                     is ChatEvent.Presence -> _uiState.update { it.copy(otherOnline = event.online) }
