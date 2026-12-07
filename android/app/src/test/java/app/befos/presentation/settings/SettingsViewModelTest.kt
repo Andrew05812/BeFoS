@@ -3,6 +3,7 @@ package app.befos.presentation.settings
 import app.befos.MainDispatcherRule
 import app.befos.core.network.ApiResult
 import app.befos.domain.model.BlockedUser
+import app.befos.domain.model.PushState
 import app.befos.domain.model.Profile
 import app.befos.domain.model.SessionsPage
 import app.befos.domain.repository.AuthRepository
@@ -27,7 +28,21 @@ class SettingsViewModelTest {
     @get:Rule
     val mainRule = MainDispatcherRule()
 
-    private val safety: SafetyRepository = mockk()
+    private val safety: SafetyRepository = mockk {
+        // Every test on this screen opens it, and the screen now asks the deployment whether it can
+        // notify anyone. A strict mock left without that answer would fail an unrelated test on a
+        // section it never looked at, so the common case — no provider — is the stub.
+        coEvery { pushState() } returns ApiResult.Success(
+            PushState(
+                available = false,
+                state = "push_unavailable",
+                provider = null,
+                consent = false,
+                consentAt = null,
+                reason = null,
+            )
+        )
+    }
     private val auth: AuthRepository = mockk {
         // The screen reads the account's own devices on open, so a test that is about something else
         // still has to be handed an answer for it — a strict mock would otherwise turn an unrelated

@@ -25,6 +25,7 @@ import app.befos.domain.model.PlanHistory
 import app.befos.domain.model.Profile
 import app.befos.domain.model.ProfileUpdateData
 import app.befos.domain.model.PublicProfile
+import app.befos.domain.model.PushState
 import app.befos.domain.model.Recommendation
 import app.befos.domain.model.ReportDetail
 import app.befos.domain.model.ReportsPage
@@ -446,6 +447,19 @@ interface SafetyRepository {
     suspend fun report(userId: String, reason: String, details: String?): ApiResult<Unit>
     suspend fun setVisibility(hidden: Boolean): ApiResult<Unit>
     suspend fun deleteAccount(): ApiResult<Unit>
+
+    /**
+     * The account's standing with the push channel: whether the deployment can send one, and
+     * whether the person said yes.
+     *
+     * Read from the account rather than from this installation's preferences, for the same reason
+     * visibility lives on the row: a reinstall must not silently keep an answer the person gave, and
+     * it must not silently invent one either.
+     */
+    suspend fun pushState(): ApiResult<PushState>
+
+    /** Records the account's yes or no, and hands back what the server now says it is. */
+    suspend fun setPush(enabled: Boolean): ApiResult<PushState>
 }
 
 /**

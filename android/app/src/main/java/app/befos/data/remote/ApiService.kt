@@ -50,6 +50,8 @@ import app.befos.data.model.ProfileDto
 import app.befos.data.model.ProfileUpdateRequest
 import app.befos.data.model.ProgressDto
 import app.befos.data.model.PublicProfileDto
+import app.befos.data.model.PushConsentRequest
+import app.befos.data.model.PushStateDto
 import app.befos.data.model.RecommendationListDto
 import app.befos.data.model.RefreshRequest
 import app.befos.data.model.RegisterRequest
@@ -868,6 +870,20 @@ class ApiService(private val client: HttpClient) {
         client.apiCallUnit {
             method = HttpMethod.Delete
             url(endpoint("users/me"))
+        }
+
+    // ---------- Notifications ----------
+    suspend fun pushState(): ApiResult<PushStateDto> =
+        client.apiCall {
+            method = HttpMethod.Get
+            url(endpoint("users/me/push"))
+        }
+
+    suspend fun setPush(enabled: Boolean): ApiResult<PushStateDto> =
+        client.apiCall {
+            method = HttpMethod.Put
+            url(endpoint("users/me/push"))
+            setBody(PushConsentRequest(enabled))
         }
 
     // ---------- Moderation ----------

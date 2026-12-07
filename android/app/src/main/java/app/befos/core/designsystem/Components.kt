@@ -1535,75 +1535,99 @@ fun MatchCard(
     onDissolve: (() -> Unit)? = null,
 ) {
     AppCard(modifier = modifier.fillMaxWidth(), onClick = onClick) {
-        Row(
+        // Stage 138. The row used to carry avatar, name, badge and two intrinsically wide buttons at
+        // once, and the name was the only child that could give ground: at 320dp with the system font
+        // at 1.3 its column collapsed to a couple of glyphs, because every other child measured
+        // itself and `weight(1f)` was handed whatever was left, which was nothing. The actions now
+        // stand on a second line of their own — the full card width instead of the remainder — so the
+        // name competes only with the badge. Nothing is hidden and nothing is cut to make the room.
+        val hasActions = onDissolve != null || onOpenPairProfile != null
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(Spacing.lg),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
         ) {
-            Avatar(photoUrl, size = 56.dp, contentDescription = name, initials = name)
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (unread > 0) {
-                        MaterialTheme.colorScheme.onBackground
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    fontWeight = if (unread > 0) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                CompatibilityBadge(compatibility, compact = true)
-                if (unread > 0) {
-                    Box(
-                        Modifier
-                            .size(22.dp)
-                            .background(EmberGradient, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("$unread", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-                onDissolve?.let { action ->
-                    TextButton(
-                        onClick = action,
-                        // Nested inside a clickable card, the button answers its own tap and the
-                        // card's stays where it is; a screen reader would read the bare word
-                        // «Убрать» with no pair and no chat attached.
-                        modifier = Modifier.semantics { contentDescription = "Убрать пару $name" },
-                    ) {
-                        Text(
-                            "Убрать",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            onOpenPairProfile?.let { action ->
-                IconButton(
-                    onClick = action,
-                    // The card's own tap goes to the thread, so this door has to say which of the two it
-                    // opens and for whom — a bare icon in a row about a person would read as decoration.
-                    modifier = Modifier.semantics { contentDescription = "Профиль пары $name" },
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SupervisorAccount,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+            ) {
+                Avatar(photoUrl, size = 56.dp, contentDescription = name, initials = name)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (unread > 0) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (unread > 0) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                CompatibilityBadge(compatibility, compact = true)
+            }
+            if (hasActions || unread > 0) {
+                // Right-aligned as one group rather than spread across the card: the doors are what a
+                // person reaches for after reading the row, and an empty left half under the name
+                // would read as a second, blanker card.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm, Alignment.End),
+                ) {
+                    if (unread > 0) {
+                        Box(
+                            Modifier
+                                .size(22.dp)
+                                .background(EmberGradient, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("$unread", style = MaterialTheme.typography.labelSmall.tabularDigits(), color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    onDissolve?.let { action ->
+                        TextButton(
+                            onClick = action,
+                            // Nested inside a clickable card, the button answers its own tap and the
+                            // card's stays where it is; a screen reader would read the bare word
+                            // «Убрать» with no pair and no chat attached.
+                            modifier = Modifier.semantics { contentDescription = "Убрать пару $name" },
+                        ) {
+                            Text(
+                                "Убрать",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    onOpenPairProfile?.let { action ->
+                        IconButton(
+                            onClick = action,
+                            // The card's own tap goes to the thread, so this door has to say which of
+                            // the two it opens and for whom — a bare icon in a row about a person
+                            // would read as decoration.
+                            modifier = Modifier.semantics { contentDescription = "Профиль пары $name" },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SupervisorAccount,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }

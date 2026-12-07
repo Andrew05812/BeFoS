@@ -212,7 +212,7 @@ private fun WaitlistSection(
 }
 
 /** Everything the screen needs to say and every door it can offer, for one reason. */
-private data class DeckCopy(
+internal data class DeckCopy(
     val title: String,
     val message: String,
     val overline: String = "Подбор",
@@ -222,7 +222,7 @@ private data class DeckCopy(
     val offerWaitlist: Boolean = false,
 )
 
-private fun deckCopy(
+internal fun deckCopy(
     reason: String?,
     someonePreparingHere: Boolean,
     canWidenFilters: Boolean,

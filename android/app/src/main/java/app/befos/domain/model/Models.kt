@@ -391,6 +391,23 @@ data class WaitlistStatus(
 )
 
 /**
+ * Whether this deployment can notify an account, and whether the account said yes.
+ *
+ * The two halves are kept apart on purpose. [available] describes the server's delivery channel and
+ * [consent] the person's answer; on a build with no provider the first is false and no wording may
+ * turn that into «вы отключили уведомления». Nothing here ever claims an alert was delivered — the
+ * only honest sentence when nothing can send is that it cannot.
+ */
+data class PushState(
+    val available: Boolean,
+    val state: String,
+    val provider: String?,
+    val consent: Boolean,
+    val consentAt: String?,
+    val reason: String?,
+)
+
+/**
  * One person who tapped the account, as the server's like row remembers them.
  *
  * The deck is the only other place this person was ever visible, and it showed them going the
