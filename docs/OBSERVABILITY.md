@@ -67,6 +67,10 @@ SQL, traceback, host/user/пароля.
 Токен сравнивается в постоянное время. Сам скрейп не попадает в HTTP-метрики и не пишет
 access-строку в INFO, иначе монитор становился бы самым шумным клиентом.
 
+Скрейп отвечает и о самом процессе: `befos_build_info` (gauge, label `component`) — «1» у того
+процесса, который отвечает прямо сейчас. Серия, обрывающаяся до нуля, отличает упавший процесс
+от просто пустого ответа, поэтому метрика есть всегда, а не после первого события.
+
 ### 2.1. HTTP
 
 | Метрика | Тип | Labels | Источник |
@@ -119,6 +123,7 @@ user/match/message id, IP, тело запроса или токен. Реест
 | `befos_delivery_cancelled_rows` | gauge | отозванные строки |
 | `befos_delivery_retried_rows` | gauge | строки, которым кадр отправляли больше одного раза |
 | `befos_delivery_replayed_messages_total` | gauge | сумма `replay_count`: сверка вернула строку повторно |
+| `befos_delivery_replayed_rows` | gauge | сколько строк `message_deliveries` ушло в повторную отдачу |
 | `befos_delivery_reused_client_ids_total` | gauge | повторные отправки с тем же `client_msg_id` |
 | `befos_delivery_worker_running` | gauge | работник этого процесса запущен |
 | `befos_delivery_listener_running` | gauge | LISTEN-соединение этого процесса держится |

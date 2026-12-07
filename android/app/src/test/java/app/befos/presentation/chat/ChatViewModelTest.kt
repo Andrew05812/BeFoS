@@ -4,6 +4,7 @@ import app.befos.MainDispatcherRule
 import app.befos.core.network.ApiResult
 import app.befos.domain.model.Message
 import app.befos.domain.model.MessageKinds
+import app.befos.domain.model.MessageStatus
 import app.befos.domain.model.PublicProfile
 import app.befos.domain.repository.ChatEvent
 import app.befos.domain.repository.ChatRepository
@@ -229,6 +230,47 @@ class ChatViewModelTest {
         mainRule.testDispatcher.scheduler.advanceUntilIdle()
 
         assertTrue(vm.uiState.value.messages.any { it.id == "7" })
+    }
+
+    @Test
+    fun `a live read frame moves the author's line to прочитано`() = runTest {
+        // Stage 137. The footer the author reads is drawn from `status`, not from `isRead`, so a
+        // receipt that only flips the flag leaves «доставлено» on screen while the pair has
+        // already opened the thread — the sender waits for a word that never comes.
+        val read = message("5", true).copy(status = MessageStatus.DELIVERED, isRead = false)
+        coEvery { repo.history("m1", any()) } returns ApiResult.Success(listOf(read))
+        coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
+        coEvery { repo.sendTyping(any(), any()) } returns Unit
+
+        val vm = ChatViewModel(repo, matchRepo, safety, "m1")
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(MessageStatus.DELIVERED, vm.uiState.value.messages.single().status)
+
+        events.tryEmit(ChatEvent.Read("them"))
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(MessageStatus.READ, vm.uiState.value.messages.single().status)
+        assertTrue(vm.uiState.value.messages.single().isRead)
+    }
+
+    @Test
+    fun `a delivered frame after a read does not walk the line back`() = runTest {
+        // Stage 137. The two receipts cross on the wire: the outbox retries an unacked row every
+        // few seconds, so a `delivered` for a line the pair has already read reaches the author
+        // after `read` did. The screen must not step backwards to a word that is now untrue.
+        val read = message("5", true).copy(status = MessageStatus.READ, isRead = true)
+        coEvery { repo.history("m1", any()) } returns ApiResult.Success(listOf(read))
+        coEvery { repo.markRead("m1") } returns ApiResult.Success(Unit)
+        coEvery { repo.sendTyping(any(), any()) } returns Unit
+
+        val vm = ChatViewModel(repo, matchRepo, safety, "m1")
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+
+        events.tryEmit(ChatEvent.Delivered(listOf("5")))
+        mainRule.testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(MessageStatus.READ, vm.uiState.value.messages.single().status)
+        assertTrue(vm.uiState.value.messages.single().isRead)
     }
 
     @Test
