@@ -24,6 +24,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
 object ApiConfig {
@@ -170,37 +172,73 @@ fun createHttpClient(
         pingIntervalMillis = 10_000
     }
 
+    // Parallel requests can all meet a 401 at once — the profile, the deck, the pair list and the
+    // messages each carry the same expired access token. Ktor's bearer provider has no lock of its
+    // own (verified in ktor-client-auth 3.0.1: nothing in the class graph serialises the refresh),
+    // so without this mutex every 401 fires its own POST /auth/refresh with the same refresh token.
+    // The backend rotates: the first call consumes the token, the rest are told it was revoked —
+    // and an ordinary 401 from the refresh used to clear the stored session, logging a perfectly
+    // healthy user out. One mutex per client makes the refresh single-flight: the first caller
+    // goes to the network, everyone else waits and adopts the pair that comes back.
+    val refreshMutex = Mutex()
+
     install(Auth) {
         bearer {
             loadTokens {
                 tokens.current()?.let { BearerTokens(it.accessToken, it.refreshToken) }
             }
             refreshTokens {
-                val current = tokens.current() ?: return@refreshTokens null
-                // A refresh fails for reasons that say nothing about the session: the backend is
-                // restarting, the network dropped, the auth limiter tripped. Erasing the stored
-                // tokens on any of those logs a signed-in user out over a transient hiccup, so
-                // only an explicit authorization rejection is allowed to end the session.
-                val response = try {
-                    client.post(ApiConfig.api("auth/refresh")) {
-                        contentType(ContentType.Application.Json)
-                        setBody(RefreshRequest(current.refreshToken))
-                        markAsRefreshTokenRequest()
+                val before = tokens.current() ?: return@refreshTokens null
+                refreshMutex.withLock {
+                    // Someone else refreshed this very session while this caller waited on the
+                    // mutex. The store already holds the fresh pair — adopting it costs no
+                    // network call and no rotation. The user id must match too: a pair that
+                    // belongs to a different account is not this request's to borrow.
+                    val raced = tokens.current()
+                    if (raced != null && raced.userId == before.userId && raced.refreshToken != before.refreshToken) {
+                        return@withLock BearerTokens(raced.accessToken, raced.refreshToken)
                     }
-                } catch (_: Exception) {
-                    return@refreshTokens null
+                    // A refresh fails for reasons that say nothing about the session: the backend is
+                    // restarting, the network dropped, the auth limiter tripped. Erasing the stored
+                    // tokens on any of those logs a signed-in user out over a transient hiccup, so
+                    // only an explicit authorization rejection is allowed to end the session.
+                    val response = try {
+                        client.post(ApiConfig.api("auth/refresh")) {
+                            contentType(ContentType.Application.Json)
+                            setBody(RefreshRequest(before.refreshToken))
+                            markAsRefreshTokenRequest()
+                        }
+                    } catch (_: Exception) {
+                        return@withLock null
+                    }
+                    val status = response.status.value
+                    if (status == 401 || status == 403) {
+                        // The rejection is about the token in hand, and the hand may have changed
+                        // while the call was in flight: signing out (or signing in as somebody
+                        // else) mid-refresh would make this branch erase the *new* session. Only
+                        // erase while the store still holds the very session this refresh started
+                        // from; a session that moved on has answers of its own.
+                        val now = tokens.current()
+                        if (now != null && now.userId == before.userId && now.refreshToken == before.refreshToken) {
+                            tokens.clear()
+                        }
+                        return@withLock null
+                    }
+                    if (status !in 200..299) return@withLock null
+                    // A proxy or a half-broken server can answer with HTML where a TokenPair is due.
+                    val pair = runCatching { response.body<TokenPairDto>() }.getOrNull()
+                        ?: return@withLock null
+                    // Same guard on the way in: a late success from an old session must not stamp
+                    // its pair over a newer account's tokens. If the store moved on while this
+                    // call was in flight, the pair is dropped and the original request simply
+                    // fails — the session that replaced it is already answering for itself.
+                    val now = tokens.current()
+                    if (now == null || now.userId != before.userId || now.refreshToken != before.refreshToken) {
+                        return@withLock null
+                    }
+                    tokens.updateTokens(pair.accessToken, pair.refreshToken)
+                    BearerTokens(pair.accessToken, pair.refreshToken)
                 }
-                val status = response.status.value
-                if (status == 401 || status == 403) {
-                    tokens.clear()
-                    return@refreshTokens null
-                }
-                if (status !in 200..299) return@refreshTokens null
-                // A proxy or a half-broken server can answer with HTML where a TokenPair is due.
-                val pair = runCatching { response.body<TokenPairDto>() }.getOrNull()
-                    ?: return@refreshTokens null
-                tokens.updateTokens(pair.accessToken, pair.refreshToken)
-                BearerTokens(pair.accessToken, pair.refreshToken)
             }
             sendWithoutRequest { request ->
                 !isPublicAuthRoute(request.url.buildString())
