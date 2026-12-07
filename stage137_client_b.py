@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,7 +28,12 @@ BASE = "http://127.0.0.1:8100/api/v1"
 # The socket router is mounted without the /api/v1 prefix (main.py:71), unlike every REST route.
 WS = "ws://127.0.0.1:8100/ws/chat/{match}?token={token}"
 MATCH = "39ececeb-bcb2-4661-b45b-92bbfa17b5e5"
-B_ACCOUNT = {"email": "stage136.b@befos.app", "password": "Str0ngPass!23"}
+# The pair's account comes from the caller, not from this file: the repository is public, and the
+# stage document names its two clients only as A and B. Same shape as E2E_BASE and friends.
+B_ACCOUNT = {
+    "email": os.environ.get("STAGE137_B_EMAIL", ""),
+    "password": os.environ.get("STAGE137_B_PASSWORD", ""),
+}
 LOG = Path(__file__).resolve().parent / "stage137_ws_b.log"
 
 
@@ -39,6 +45,11 @@ def log(line: str) -> None:
 
 
 def session() -> tuple[httpx.Client, dict]:
+    if not B_ACCOUNT["email"] or not B_ACCOUNT["password"]:
+        raise SystemExit(
+            "STAGE137_B_EMAIL and STAGE137_B_PASSWORD name the second test account; "
+            "set them to the pair's stand credentials before running a step."
+        )
     client = httpx.Client(base_url=BASE, timeout=30)
     login = client.post("/auth/login", json=B_ACCOUNT)
     login.raise_for_status()
