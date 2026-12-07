@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -266,6 +267,64 @@ fun SettingsScreen(
                         actionLabel = "Повторить",
                         onAction = vm::load,
                     )
+                }
+            }
+
+            // Stage 138. The delivery channel is a fact about the deployment, so the row is drawn
+            // from what the server said rather than from a switch the app wishes it had: on a build
+            // with no provider a control that cannot act is worse than the sentence that explains
+            // why it is not there.
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                SectionHeader("Уведомления")
+                val push = state.push
+                when {
+                    push == null && !state.pushUnknown ->
+                        SkeletonBlock(modifier = Modifier.fillMaxWidth().height(72.dp))
+                    state.pushUnknown -> InlineNotice(
+                        "Не удалось проверить, включаются ли уведомления.",
+                        actionLabel = "Повторить",
+                        onAction = vm::loadPush,
+                    )
+                    push != null -> AppCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(Spacing.xl),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.lg),
+                        ) {
+                            SectionIcon(Icons.Outlined.NotificationsNone, MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    if (push.available) "Уведомления" else "Уведомления не подключены",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (!push.available) {
+                                        "Эта сборка не подключена к сервису доставки, поэтому включить " +
+                                            "уведомления нельзя — и выключать нечего. Новые сообщения и " +
+                                            "совпадения вы увидите, когда откроете приложение."
+                                    } else if (push.consent) {
+                                        "Приходят, когда приложение закрыто: новое сообщение или новая пара."
+                                    } else {
+                                        "Можно включить уведомления о новых сообщениях и совпадениях. " +
+                                            "Пока они выключены."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (push.available) {
+                                // The visible title lives in the sibling column, so the switch itself
+                                // carries no text: without this TalkBack announces it as "switch".
+                                Switch(
+                                    checked = push.consent,
+                                    onCheckedChange = vm::setPush,
+                                    enabled = !state.pushBusy,
+                                    modifier = Modifier.semantics { contentDescription = "Уведомления" },
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

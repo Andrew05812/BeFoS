@@ -6,6 +6,7 @@ import app.befos.core.network.ApiResult
 import app.befos.domain.model.AccountExport
 import app.befos.domain.model.BlockedUser
 import app.befos.domain.model.DeviceSession
+import app.befos.domain.model.PushState
 import app.befos.domain.repository.AuthRepository
 import app.befos.domain.repository.ProfileRepository
 import app.befos.domain.repository.SafetyRepository
@@ -97,6 +98,17 @@ data class SettingsUiState(
     val exportUnknown: Boolean = false,
     /** The person named a place for the file and the write to it went through. */
     val exportSaved: Boolean = false,
+    /**
+     * The push channel as the server states it, or null while the read is still out.
+     *
+     * Null is not «notifications are off». The deployment's ability to send and this account's
+     * answer to it are two different facts, and a settings row that guessed either would be lying
+     * about a switch the person can see is not there.
+     */
+    val push: PushState? = null,
+    /** The read never answered, so the screen says the section could not be checked. */
+    val pushUnknown: Boolean = false,
+    val pushBusy: Boolean = false,
 )
 
 class SettingsViewModel(
@@ -130,6 +142,59 @@ class SettingsViewModel(
         }
         loadBlocks()
         loadSessions()
+        loadPush()
+    }
+
+    /**
+     * Reads what the deployment can do about notifications, kept apart from the visibility read.
+     *
+     * The section this feeds is the one whose answer can be «this build has no delivery channel» —
+     * a fact about the server, not about the person — so a failure here must not be folded into
+     * `visibilityUnknown` or answered with a switch that changes nothing.
+     */
+    fun loadPush() {
+        if (_uiState.value.pushBusy) return
+        _uiState.update { it.copy(pushBusy = true, pushUnknown = false) }
+        viewModelScope.launch {
+            when (val result = safetyRepository.pushState()) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(pushBusy = false, push = result.data, pushUnknown = false)
+                }
+                is ApiResult.Error -> _uiState.update { it.copy(pushBusy = false, pushUnknown = true) }
+            }
+        }
+    }
+
+    /**
+     * Records the account's yes or no, and paints the answer the server gave back.
+     *
+     * The state that comes back is authoritative over the switch: on a build with no provider the
+     * write still stores the wish but answers `available = false`, and the row has to fall back to
+     * «не подключено» rather than showing an on switch nothing will ever act on.
+     */
+    fun setPush(enabled: Boolean) {
+        if (_uiState.value.pushBusy) return
+        _uiState.update { it.copy(pushBusy = true, message = null) }
+        viewModelScope.launch {
+            when (val result = safetyRepository.setPush(enabled)) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(
+                        pushBusy = false,
+                        push = result.data,
+                        pushUnknown = false,
+                        messageIsError = false,
+                        message = when {
+                            !result.data.available -> "Уведомления в этой сборке не подключены."
+                            result.data.consent -> "Уведомления включены."
+                            else -> "Уведомления выключены."
+                        },
+                    )
+                }
+                is ApiResult.Error -> _uiState.update {
+                    it.copy(pushBusy = false, messageIsError = true, message = result.message)
+                }
+            }
+        }
     }
 
     /**

@@ -1,10 +1,13 @@
 package app.befos.data.repository
 
 import app.befos.core.network.ApiResult
+import app.befos.core.network.map
 import app.befos.data.mapper.toDomain
 import app.befos.data.model.BlockedUsersDto
+import app.befos.data.model.PushStateDto
 import app.befos.data.remote.ApiService
 import app.befos.domain.model.BlockedUser
+import app.befos.domain.model.PushState
 import app.befos.domain.repository.SafetyRepository
 
 /**
@@ -68,6 +71,20 @@ class SafetyRepositoryImpl(private val api: ApiService) : SafetyRepository {
     override suspend fun setVisibility(hidden: Boolean): ApiResult<Unit> = api.setVisibility(hidden)
 
     override suspend fun deleteAccount(): ApiResult<Unit> = api.deleteAccount()
+
+    override suspend fun pushState(): ApiResult<PushState> = api.pushState().map { it.toDomain() }
+
+    override suspend fun setPush(enabled: Boolean): ApiResult<PushState> =
+        api.setPush(enabled).map { it.toDomain() }
+
+    private fun PushStateDto.toDomain() = PushState(
+        available = available,
+        state = state,
+        provider = provider,
+        consent = consent,
+        consentAt = consentAt,
+        reason = reason,
+    )
 
     private companion object {
         /** A hundred pages of fifty is a guard, not a ceiling a person can reach by blocking. */

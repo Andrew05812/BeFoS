@@ -926,6 +926,30 @@ data class VisibilityRequest(
     val hidden: Boolean,
 )
 
+@Serializable
+data class PushConsentRequest(
+    val enabled: Boolean,
+)
+
+/**
+ * The push channel as `GET /users/me/push` and `PUT /users/me/push` word it.
+ *
+ * `available` is a fact about the deployment and `consent` about the account, and the two never
+ * stand in for each other: a build with no provider answers `push_unavailable` with
+ * `available = false` whatever the person toggles, and a screen has to draw the first fact rather
+ * than a switch that changes nothing. `reason` is the server's own sentence; this client does not
+ * print it, because it is written in English for operators and this app speaks Russian to people.
+ */
+@Serializable
+data class PushStateDto(
+    @SerialName("available") val available: Boolean = false,
+    @SerialName("state") val state: String = "push_unavailable",
+    @SerialName("provider") val provider: String? = null,
+    @SerialName("consent") val consent: Boolean = false,
+    @SerialName("consent_at") val consentAt: String? = null,
+    @SerialName("reason") val reason: String? = null,
+)
+
 /**
  * One row of the list a person built by blocking people.
  *
